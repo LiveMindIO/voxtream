@@ -38,13 +38,15 @@ def main():
         type=parse_device,
         default=argparse.SUPPRESS,
         metavar="DEVICE",
-        help="auto (CUDA, then XPU, then CPU), cpu, cuda[:N], or xpu[:N]",
+        help="Override the JSON device selection: auto (CUDA, then XPU, then CPU), "
+        "cpu, cuda[:N], or xpu[:N]. If omitted, use the JSON setting.",
     )
     parser.add_argument(
         "--xpu-graphs",
         choices=("auto", "false", "true"),
         default=argparse.SUPPRESS,
-        help="Detect XPU graph support, disable replay, or force replay (default: preset or auto)",
+        help="Override the JSON XPU graph setting: auto detects support, false disables "
+        "replay, and true forces replay. If omitted, use the JSON setting.",
     )
     parser.add_argument(
         "-pa",
