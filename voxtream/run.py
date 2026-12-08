@@ -33,17 +33,17 @@ def print_languages(config: SpeechGeneratorConfig) -> None:
 
 def main():
     parser = argparse.ArgumentParser()
+    use_preset_device = object()  # parse_device("auto") returns None.
     parser.add_argument(
         "--device",
         type=parse_device,
-        default=argparse.SUPPRESS,
+        default=use_preset_device,
         metavar="DEVICE",
         help="auto (CUDA, then XPU, then CPU), cpu, cuda[:N], or xpu[:N]",
     )
     parser.add_argument(
         "--xpu-graphs",
         choices=("auto", "false", "true"),
-        default=argparse.SUPPRESS,
         help="Detect XPU graph support, disable replay, or force replay (default: preset or auto)",
     )
     parser.add_argument(
@@ -121,11 +121,11 @@ def main():
         spk_rate_config = json.load(f)
 
     devices = config.device_configuration
-    if hasattr(args, "device"):
+    if args.device is not use_preset_device:
         devices = replace(
             devices, device_selection=args.device, cpu_fallback=devices.cpu_device
         )
-    if hasattr(args, "xpu_graphs"):
+    if args.xpu_graphs is not None:
         selection = devices.device_selection
         if selection is None:
             selection, _ = devices.resolve_selection_and_device()
