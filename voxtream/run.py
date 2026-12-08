@@ -127,18 +127,14 @@ def main():
         devices = replace(
             devices, device_selection=args.device, cpu_fallback=devices.cpu_device
         )
-    if hasattr(args, "xpu_graphs"):
-        selection = devices.device_selection
-        if selection is None:
-            selection, _ = devices.resolve_selection_and_device()
-        if isinstance(selection, XPUDevice):
-            graphs = {"auto": None, "true": True, "false": False}[args.xpu_graphs]
-            devices = replace(
-                devices,
-                device_selection=replace(selection, xpu_graphs=graphs),
-            )
-        elif args.xpu_graphs == "true":
-            parser.error("--xpu-graphs true requires an XPU device")
+    selection = devices.device_selection
+    if selection is None:
+        selection, _ = devices.resolve_selection_and_device()
+    if isinstance(selection, XPUDevice) and hasattr(args, "xpu_graphs"):
+        graphs = {"auto": None, "true": True, "false": False}[args.xpu_graphs]
+        devices = replace(devices, device_selection=replace(selection, xpu_graphs=graphs))
+    elif getattr(args, "xpu_graphs", None) == "true":
+        parser.error("--xpu-graphs true requires an XPU device")
 
     config.device_configuration = devices
     speech_generator = SpeechGenerator(config, spk_rate_config)
