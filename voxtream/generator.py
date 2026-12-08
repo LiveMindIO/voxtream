@@ -119,7 +119,7 @@ class SpeechGenerator:
         selected = config.device_configuration.resolve_device()
         device_scope = nullcontext
         if selected.type != "cpu":
-            backend = torch.cuda if selected.type == "cuda" else torch.xpu
+            backend = torch.get_device_module(selected)
             device_scope = partial(backend.device, selected)
             # Graphs and codec internals use the calling thread's current device.
             # PyTorch's decorator restores it at each stream yield, including close.
