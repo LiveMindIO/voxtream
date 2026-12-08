@@ -348,7 +348,7 @@ def remove_punctuation(
 
 
 def patch_kv_cache_for_cuda_graph() -> None:
-    """Avoid Python-side tensor asserts during CUDA or XPU graph capture.
+    """Avoid Python-side tensor asserts during accelerator graph capture.
 
     torchtune's KVCache.update uses a Python assert on a device tensor, which
     triggers a disallowed sync during capture. We skip that assert only while
@@ -364,9 +364,10 @@ def patch_kv_cache_for_cuda_graph() -> None:
 
     orig_update = KVCache.update
     orig_reset = KVCache.reset
+    accelerator = torch.accelerator.current_accelerator()
 
     def capturing(tensor: torch.Tensor) -> bool:
-        if not (tensor.is_cuda or tensor.is_xpu):
+        if accelerator is None or tensor.device.type != accelerator.type:
             return False
         return torch.accelerator.current_stream(tensor.device).is_capturing()
 
