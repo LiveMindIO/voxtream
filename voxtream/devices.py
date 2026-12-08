@@ -21,28 +21,32 @@ class CPUDevice:
 DeviceSelection = CUDADevice | XPUDevice | CPUDevice
 
 
-def resolve_device(selection: DeviceSelection | None) -> torch.device:
-    match selection:
-        case None if torch.cuda.is_available():
-            return torch.device("cuda", 0)
-        case None if torch.xpu.is_available():
-            return torch.device("xpu", 0)
-        case CPUDevice(num_threads=n) if n is not None and n < 1:
-            raise ValueError("num_threads must be positive")
-        case None | CPUDevice():
-            return torch.device("cpu")
-        case CUDADevice(device_ids=ids):
-            kind, backend = "cuda", torch.cuda
-        case XPUDevice(device_ids=ids):
-            kind, backend = "xpu", torch.xpu
+@dataclass
+class DeviceConfiguration:
+    device_selection: DeviceSelection | None = None
 
-    if ids is not None and any(index < 0 for index in ids):
-        raise ValueError("device IDs must be non-negative")
-    if backend.is_available():
-        for index in range(backend.device_count()):
-            if ids is None or index in ids:
-                return torch.device(kind, index)
-    raise ValueError(f"No visible {kind.upper()} device matches {selection!r}")
+    def resolve_device(self) -> torch.device:
+        match self.device_selection:
+            case None if torch.cuda.is_available():
+                return torch.device("cuda", 0)
+            case None if torch.xpu.is_available():
+                return torch.device("xpu", 0)
+            case CPUDevice(num_threads=n) if n is not None and n < 1:
+                raise ValueError("num_threads must be positive")
+            case None | CPUDevice():
+                return torch.device("cpu")
+            case CUDADevice(device_ids=ids):
+                kind, backend = "cuda", torch.cuda
+            case XPUDevice(device_ids=ids):
+                kind, backend = "xpu", torch.xpu
+
+        if ids is not None and any(index < 0 for index in ids):
+            raise ValueError("device IDs must be non-negative")
+        if backend.is_available():
+            for index in range(backend.device_count()):
+                if ids is None or index in ids:
+                    return torch.device(kind, index)
+        raise ValueError(f"No visible {kind.upper()} device matches {self.device_selection!r}")
 
 
 def parse_device(text: str) -> DeviceSelection | None:

@@ -5,7 +5,7 @@ import torch
 
 from voxtream import generator
 from voxtream.config import SpeechGeneratorConfig
-from voxtream.devices import XPUDevice
+from voxtream.devices import DeviceConfiguration, XPUDevice
 from voxtream.resources import find_file
 
 pytestmark = pytest.mark.skipif(
@@ -24,7 +24,9 @@ def config():
 def test_missing_xpu_is_rejected_before_model_loading(monkeypatch, index, config):
     monkeypatch.setattr(torch.xpu, "device_count", lambda: 2)
     with pytest.raises(ValueError):
-        generator.SpeechGenerator(config, device_selection=XPUDevice({index}))
+        generator.SpeechGenerator(
+            config, device_configuration=DeviceConfiguration(XPUDevice({index}))
+        )
 
 
 def test_xpu_takes_precedence_over_cuda_and_cpu_gguf(monkeypatch, config):
@@ -42,4 +44,6 @@ def test_xpu_takes_precedence_over_cuda_and_cpu_gguf(monkeypatch, config):
 
     monkeypatch.setattr(generator, "load_generator_model", load)
     with pytest.raises(ReachedModelLoader):
-        generator.SpeechGenerator(config, device_selection=XPUDevice())
+        generator.SpeechGenerator(
+            config, device_configuration=DeviceConfiguration(XPUDevice())
+        )

@@ -17,7 +17,7 @@ torch.set_float32_matmul_precision("medium")
 torch._inductor.config.fx_graph_cache = True
 
 from voxtream.config import SpeechGeneratorConfig
-from voxtream.devices import CPUDevice, DeviceSelection, resolve_device
+from voxtream.devices import CPUDevice, DeviceConfiguration
 from voxtream.utils.generator import (
     DTYPE_MAP,
     configure_cpu_threads,
@@ -110,7 +110,7 @@ class SpeechGenerator:
         spk_rate_config: Dict[str, Dict[str, list | float]] = None,
         compile: bool = False,
         *,
-        device_selection: DeviceSelection | None = None,
+        device_configuration: DeviceConfiguration | None = None,
         xpu_graphs: bool = False,
     ):
         """
@@ -119,7 +119,28 @@ class SpeechGenerator:
         `config.cpu_threads` threads; they fall back to PyTorch when llama-cpp-python is
         not installed.
         """
-        selected = resolve_device(device_selection)
+        self._initialize(
+            config,
+            spk_rate_config,
+            compile,
+            (
+                device_configuration
+                if device_configuration is not None
+                else DeviceConfiguration()
+            ),
+            xpu_graphs,
+        )
+
+    def _initialize(
+        self,
+        config: SpeechGeneratorConfig,
+        spk_rate_config: Dict[str, Dict[str, list | float]] | None,
+        compile: bool,
+        device_configuration: DeviceConfiguration,
+        xpu_graphs: bool,
+    ) -> None:
+        selected = device_configuration.resolve_device()
+        device_selection = device_configuration.device_selection
         if xpu_graphs and selected.type != "xpu":
             raise ValueError("xpu_graphs requires an XPU device")
         if (
@@ -136,9 +157,11 @@ class SpeechGenerator:
             self.generate_stream = context_decorator(device_scope, self.generate_stream)
             self.encode_prompt = context_decorator(device_scope, self.encode_prompt)
         with device_scope():
-            self._initialize(config, spk_rate_config, compile, selected, xpu_graphs)
+            self._initialize_on_device(
+                config, spk_rate_config, compile, selected, xpu_graphs
+            )
 
-    def _initialize(
+    def _initialize_on_device(
         self,
         config: SpeechGeneratorConfig,
         spk_rate_config: Dict[str, Dict[str, list | float]] | None,

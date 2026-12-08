@@ -6,7 +6,7 @@ from voxtream.devices import (
     CUDADevice,
     XPUDevice,
     parse_device,
-    resolve_device,
+    DeviceConfiguration,
 )
 
 
@@ -25,7 +25,7 @@ def hardware(monkeypatch):
 )
 def test_auto_selects_first_visible_device(hardware, cuda, xpu, expected):
     hardware(cuda, xpu)
-    assert resolve_device(None) == torch.device(expected)
+    assert DeviceConfiguration().resolve_device() == torch.device(expected)
 
 
 @pytest.mark.parametrize(
@@ -41,7 +41,7 @@ def test_auto_selects_first_visible_device(hardware, cuda, xpu, expected):
 )
 def test_explicit_selection(hardware, selection, expected):
     hardware(4, 3)
-    assert resolve_device(selection) == torch.device(expected)
+    assert DeviceConfiguration(selection).resolve_device() == torch.device(expected)
 
 
 @pytest.mark.parametrize(
@@ -50,7 +50,7 @@ def test_explicit_selection(hardware, selection, expected):
 def test_invalid_selection_does_not_fall_back(hardware, selection):
     hardware(0, 1)
     with pytest.raises(ValueError):
-        resolve_device(selection)
+        DeviceConfiguration(selection).resolve_device()
 
 
 @pytest.mark.parametrize("text", ["mps", "cpu:1", "cuda:-1", "xpu:"])
@@ -62,4 +62,4 @@ def test_invalid_cli_device(text):
 def test_cli_index_does_not_wrap(hardware):
     hardware(1, 1)
     with pytest.raises(ValueError):
-        resolve_device(parse_device("cuda:256"))
+        DeviceConfiguration(parse_device("cuda:256")).resolve_device()

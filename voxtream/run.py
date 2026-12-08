@@ -10,7 +10,7 @@ import numpy as np
 import soundfile as sf
 
 from voxtream.config import SpeechGeneratorConfig
-from voxtream.devices import parse_device
+from voxtream.devices import DeviceConfiguration, parse_device
 from voxtream.generator import SpeechGenerator
 from voxtream.utils.generator import (
     existing_file,
@@ -121,7 +121,7 @@ def main():
     speech_generator = SpeechGenerator(
         config,
         spk_rate_config,
-        device_selection=args.device,
+        device_configuration=DeviceConfiguration(args.device),
         xpu_graphs=args.xpu_graphs,
     )
 

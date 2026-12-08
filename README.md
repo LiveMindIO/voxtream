@@ -45,7 +45,7 @@ of the PyPI package below. Use `--device xpu` for the first visible Intel GPU,
 or `--device xpu:1` for a particular GPU. Omit `--device` to use the first
 available CUDA device, then XPU, then CPU. Graph replay on XPU is opt-in.
 
-In Python, pass `device_selection=XPUDevice({1, 2})` to `SpeechGenerator` to
+In Python, pass `device_configuration=DeviceConfiguration(XPUDevice({1, 2}))` to `SpeechGenerator` to
 use the lowest visible index in that set. `CUDADevice` has the same semantics;
 `CPUDevice(num_threads=4)` overrides the config's CPU thread count for PyTorch
 and GGUF. Import these classes from `voxtream.devices`. Explicit selections
