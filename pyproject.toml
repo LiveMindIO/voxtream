@@ -148,3 +148,7 @@ disable_error_code = [
   "union-attr",
   "var-annotated",
 ]
+
+[[tool.mypy.overrides]]
+module = "voxtream.devices"
+enable_error_code = ["exhaustive-match"]

@@ -24,25 +24,20 @@ DeviceSelection = CUDADevice | XPUDevice | CPUDevice
 
 
 def resolve_device(selection: DeviceSelection | None) -> torch.device:
-    if selection is None:
-        if torch.cuda.is_available():
-            selection = CUDADevice()
-        elif torch.xpu.is_available():
-            selection = XPUDevice()
-        else:
-            selection = CPUDevice()
-    if isinstance(selection, CPUDevice):
-        if selection.num_threads is not None and selection.num_threads < 1:
+    match selection:
+        case None if torch.cuda.is_available():
+            return torch.device("cuda", 0)
+        case None if torch.xpu.is_available():
+            return torch.device("xpu", 0)
+        case CPUDevice(num_threads=n) if n is not None and n < 1:
             raise ValueError("num_threads must be positive")
-        return torch.device("cpu")
+        case None | CPUDevice():
+            return torch.device("cpu")
+        case CUDADevice(device_ids=ids):
+            kind, backend = "cuda", torch.cuda
+        case XPUDevice(device_ids=ids):
+            kind, backend = "xpu", torch.xpu
 
-    if isinstance(selection, CUDADevice):
-        kind, backend = "cuda", torch.cuda
-    elif isinstance(selection, XPUDevice):
-        kind, backend = "xpu", torch.xpu
-    else:
-        raise TypeError(f"Unsupported device selection: {selection!r}")
-    ids = selection.device_ids
     if ids is not None and any(index < 0 for index in ids):
         raise ValueError("device IDs must be non-negative")
     if backend.is_available():
