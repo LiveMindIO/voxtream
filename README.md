@@ -55,6 +55,8 @@ uses four threads for PyTorch and GGUF **if CPU is selected**:
 
 Use `"device_selection": {"type": "cpu", "cpu_threads": 4}` to force CPU,
 or `{"type": "cuda", "device_id": 1}` to select CUDA GPU 1.
+An omitted or `null` JSON `device_id` selects the first GPU visible to PyTorch
+on that backend. In Python, pass `CUDADevice(None)` or `XPUDevice(None)`.
 Use `"device_selection": {"type": "xpu", "device_id": 1, "xpu_graphs": false}` for eager inference
 on Intel GPU 1, or set `config.device_configuration = DeviceConfiguration(XPUDevice(1, xpu_graphs=False))`
 in Python. Import both classes from `voxtream.devices`. The legacy top-level

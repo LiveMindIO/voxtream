@@ -12,12 +12,12 @@ from voxtream.devices import CUDADevice, XPUDevice
 @pytest.mark.parametrize(
     "backend,compile,selection,acoustic,phone",
     [
-        ("cuda", False, CUDADevice(), True, True),
-        ("cuda", True, CUDADevice(), False, True),
-        ("xpu", False, XPUDevice(), True, True),
-        ("xpu", True, XPUDevice(), True, True),
-        ("xpu", True, XPUDevice(xpu_graphs=False), False, False),
-        ("xpu", False, XPUDevice(xpu_graphs=False), False, False),
+        ("cuda", False, CUDADevice(None), True, True),
+        ("cuda", True, CUDADevice(None), False, True),
+        ("xpu", False, XPUDevice(None), True, True),
+        ("xpu", True, XPUDevice(None), True, True),
+        ("xpu", True, XPUDevice(None, xpu_graphs=False), False, False),
+        ("xpu", False, XPUDevice(None, xpu_graphs=False), False, False),
     ],
 )
 def test_accelerator_execution(

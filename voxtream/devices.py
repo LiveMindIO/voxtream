@@ -7,11 +7,11 @@ import torch
 
 @dataclass
 class CUDADevice:
-    device_id: int = 0
+    device_id: int | None
 
 @dataclass
 class XPUDevice:
-    device_id: int = 0
+    device_id: int | None
     xpu_graphs: bool = True
 
 @dataclass
@@ -53,15 +53,17 @@ class DeviceConfiguration:
             case {"type": "cpu", **settings}:
                 selection = CPUDevice(**settings)
             case {"type": "cuda", **settings}:
+                settings.setdefault("device_id", None)
                 selection = CUDADevice(**settings)
             case {"type": "xpu", **settings}:
+                settings.setdefault("device_id", None)
                 selection = XPUDevice(**settings)
             case _:
                 raise ValueError("device_selection must be null or an object with type cpu, cuda, or xpu")
-        if isinstance(selection, (CUDADevice, XPUDevice)) and (
+        if isinstance(selection, (CUDADevice, XPUDevice)) and selection.device_id is not None and (
             type(selection.device_id) is not int or selection.device_id < 0
         ):
-            raise ValueError("device_id must be a non-negative integer")
+            raise ValueError("device_id must be a non-negative integer or null")
         if isinstance(selection, XPUDevice) and not isinstance(selection.xpu_graphs, bool):
             raise ValueError("xpu_graphs must be a boolean")
         fallback = CPUDevice(**options.pop("cpu_fallback", {}))
@@ -87,19 +89,27 @@ class DeviceConfiguration:
         return self.resolve_selection_and_device()[1]
 
     def resolve_selection_and_device(self) -> tuple[DeviceSelection, torch.device]:
-        match self.device_selection:
-            case None if torch.cuda.is_available():
-                return CUDADevice(), torch.device("cuda", 0)
-            case None if torch.xpu.is_available():
-                return XPUDevice(), torch.device("xpu", 0)
-            case None | CPUDevice():
+        selection = self.device_selection
+        if selection is None:
+            if torch.cuda.is_available():
+                selection = CUDADevice(None)
+            elif torch.xpu.is_available():
+                selection = XPUDevice(None)
+            else:
+                selection = self.cpu_device
+
+        match selection:
+            case CPUDevice():
                 return self.cpu_device, torch.device("cpu")
-            case CUDADevice(device_id=index) as selection:
+            case CUDADevice(device_id=index):
                 kind, backend = "cuda", torch.cuda
-            case XPUDevice(device_id=index) as selection:
+            case XPUDevice(device_id=index):
                 kind, backend = "xpu", torch.xpu
 
-        if backend.is_available() and 0 <= index < backend.device_count():
+        visible = range(backend.device_count()) if backend.is_available() else range(0)
+        if index is None and visible:
+            index = visible[0]
+        if index is not None and index in visible:
             return selection, torch.device(kind, index)
         raise ValueError(f"No visible {kind.upper()} device matches {self.device_selection!r}")
 
@@ -112,7 +122,7 @@ def parse_device(text: str) -> DeviceSelection | None:
     backend, separator, index = text.partition(":")
     if separator and not index.isdecimal():
         raise ValueError(f"Invalid device index: {text}")
-    device_id = int(index) if separator else 0
+    device_id = int(index) if separator else None
     if backend == "cuda":
         return CUDADevice(device_id)
     if backend == "xpu":

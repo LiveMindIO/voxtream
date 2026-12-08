@@ -49,7 +49,7 @@ def test_explicit_selection(hardware, selection, expected):
 
 
 @pytest.mark.parametrize(
-    "selection", [CUDADevice(), XPUDevice(-1), XPUDevice(9)]
+    "selection", [CUDADevice(None), XPUDevice(-1), XPUDevice(9)]
 )
 def test_invalid_selection_does_not_fall_back(hardware, selection):
     hardware(0, 1)
@@ -67,3 +67,13 @@ def test_cli_index_does_not_wrap(hardware):
     hardware(1, 1)
     with pytest.raises(ValueError):
         DeviceConfiguration(parse_device("cuda:256")).resolve_device()
+
+
+@pytest.mark.parametrize("kind", ["cuda", "xpu"])
+def test_unspecified_device_id(hardware, kind):
+    hardware(2, 3)
+    config = DeviceConfiguration(parse_device(kind))
+    for options in ({"type": kind}, {"type": kind, "device_id": None}):
+        assert DeviceConfiguration.from_dict({"device_selection": options}) == config
+    assert config.to_dict()["device_selection"]["device_id"] is None
+    assert config.resolve_device() == torch.device(kind, 0)

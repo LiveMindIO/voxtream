@@ -44,13 +44,13 @@ def test_xpu_takes_precedence_over_cuda_and_cpu_gguf(monkeypatch, config):
 
     monkeypatch.setattr(generator, "load_generator_model", load)
     with pytest.raises(ReachedModelLoader):
-        config.device_configuration = DeviceConfiguration(XPUDevice())
+        config.device_configuration = DeviceConfiguration(XPUDevice(None))
         generator.SpeechGenerator(config)
 
 
 @pytest.mark.parametrize(
     "selection,expected",
-    [(None, True), (XPUDevice(), True), (XPUDevice(xpu_graphs=False), False)],
+    [(None, True), (XPUDevice(None), True), (XPUDevice(None, xpu_graphs=False), False)],
 )
 def test_xpu_graphs_default_and_override(monkeypatch, config, selection, expected):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
