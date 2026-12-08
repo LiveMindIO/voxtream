@@ -22,7 +22,7 @@ class CPUDevice:
 DeviceSelection = CUDADevice | XPUDevice | CPUDevice
 
 
-@dataclass
+@dataclass(frozen=True)
 class DeviceConfiguration:
     device_selection: DeviceSelection | None = None
 
