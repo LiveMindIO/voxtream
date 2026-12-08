@@ -10,8 +10,7 @@ warnings.filterwarnings("ignore", category=UserWarning)
 import numpy as np
 import soundfile as sf
 
-from voxtream.config import SpeechGeneratorConfig
-from voxtream.devices import XPUDevice, parse_device
+from voxtream.config import SpeechGeneratorConfig, XPUDevice, parse_device
 from voxtream.generator import SpeechGenerator
 from voxtream.utils.generator import (
     existing_file,

@@ -151,5 +151,5 @@ disable_error_code = [
 ]
 
 [[tool.mypy.overrides]]
-module = "voxtream.devices"
+module = "voxtream.config"
 enable_error_code = ["exhaustive-match"]

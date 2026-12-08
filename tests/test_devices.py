@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from voxtream.devices import (
+from voxtream.config import (
     CPUDevice,
     CUDADevice,
     XPUDevice,

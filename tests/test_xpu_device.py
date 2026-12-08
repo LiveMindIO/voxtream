@@ -5,8 +5,7 @@ import pytest
 import torch
 
 from voxtream import generator
-from voxtream.config import SpeechGeneratorConfig
-from voxtream.devices import DeviceConfiguration, XPUDevice
+from voxtream.config import DeviceConfiguration, SpeechGeneratorConfig, XPUDevice
 from voxtream.resources import find_file
 
 pytestmark = pytest.mark.skipif(

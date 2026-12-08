@@ -4,8 +4,7 @@ import sys
 import pytest
 
 from voxtream import run
-from voxtream.config import SpeechGeneratorConfig
-from voxtream.devices import CPUDevice, DeviceConfiguration, XPUDevice
+from voxtream.config import CPUDevice, DeviceConfiguration, SpeechGeneratorConfig, XPUDevice
 from voxtream.resources import find_file
 
 

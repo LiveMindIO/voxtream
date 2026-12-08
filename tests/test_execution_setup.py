@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from voxtream import generator
-from voxtream.devices import CUDADevice, XPUDevice
+from voxtream.config import CUDADevice, XPUDevice
 
 
 @pytest.mark.parametrize("head", ["mog", "ar"])

@@ -59,7 +59,7 @@ An omitted or `null` JSON `device_id` selects the first GPU visible to PyTorch
 on that backend. In Python, pass `CUDADevice(None)` or `XPUDevice(None)`.
 Use `"device_selection": {"type": "xpu", "device_id": 1, "xpu_graphs": false}` for eager inference
 on Intel GPU 1, or set `config.device_configuration = DeviceConfiguration(XPUDevice(1, xpu_graphs=False))`
-in Python. Import both classes from `voxtream.devices`. The legacy top-level
+in Python. Import both classes from `voxtream.config`. The legacy top-level
 `cpu_threads` is deprecated; its value is still used when the nested thread
 count is unset. Explicit device selections never fall back to a different backend.
 

@@ -16,8 +16,7 @@ from torch.utils._contextlib import context_decorator
 torch.set_float32_matmul_precision("medium")
 torch._inductor.config.fx_graph_cache = True
 
-from voxtream.config import SpeechGeneratorConfig
-from voxtream.devices import CPUDevice, CUDADevice, DeviceSelection, XPUDevice
+from voxtream.config import CPUDevice, CUDADevice, DeviceSelection, SpeechGeneratorConfig, XPUDevice
 from voxtream.utils.generator import (
     DTYPE_MAP,
     configure_cpu_threads,
