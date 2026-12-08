@@ -102,6 +102,27 @@ def _once_per_stage(on_stage: Callable[[str], None]) -> Callable[[str], None]:
     return report
 
 
+def _supports_xpu_graphs() -> bool:
+    """Probe the current XPU on a private stream; restore it even if capture is rejected."""
+    stream = torch.xpu.Stream()
+    with stream:
+        probe = torch.empty(1, device="xpu")
+        graph = torch.xpu.XPUGraph()
+        try:
+            graph.capture_begin()
+        except RuntimeError as exc:
+            if "UR_DEVICE_INFO_GRAPH_RECORD_AND_REPLAY_SUPPORT_EXP" in str(exc):
+                return False
+            raise
+        try:
+            probe.fill_(1)
+        finally:
+            graph.capture_end()
+        graph.replay()
+        stream.synchronize()
+    return True
+
+
 class SpeechGenerator:
     def __init__(
         self,
@@ -249,7 +270,9 @@ class SpeechGenerator:
             case XPUDevice(xpu_graphs=enabled):
                 graph_device = "xpu"
                 compile_mode = "default"
-                acoustic_graphs = phone_graphs = enabled
+                acoustic_graphs = phone_graphs = (
+                    _supports_xpu_graphs() if enabled is None else enabled
+                )
 
         if compile:
             self._compile_transformers(compile_mode)

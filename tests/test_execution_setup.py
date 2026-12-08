@@ -24,6 +24,8 @@ def test_accelerator_execution(
     monkeypatch, head, backend, compile, selection, acoustic, phone
 ):
     speaker = generator.SpeechGenerator.__new__(generator.SpeechGenerator)
+    probe = Mock(return_value=True)
+    monkeypatch.setattr(generator, "_supports_xpu_graphs", probe)
     speaker.config = SimpleNamespace(phone_kv_cache=True)
     speaker.ctx = SimpleNamespace(dtype=torch.bfloat16, batch_size=2)
     model = speaker.model = Mock()
@@ -48,6 +50,7 @@ def test_accelerator_execution(
     patch_cache = Mock()
     monkeypatch.setattr(generator, "patch_kv_cache_for_cuda_graph", patch_cache)
     speaker._configure_execution(selection, compile)
+    assert probe.called == (backend == "xpu" and selection.xpu_graphs is None)
 
     compiled = "compiled:" if compile else ""
     graphed = "graph:" if acoustic else ""

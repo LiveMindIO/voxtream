@@ -48,11 +48,13 @@ def test_xpu_takes_precedence_over_cuda_and_cpu_gguf(monkeypatch, config):
 
 
 @pytest.mark.parametrize(
-    "selection,expected",
-    [(None, True), (XPUDevice(None), True), (XPUDevice(None, xpu_graphs=False), False)],
+    "selection,supported,expected",
+    [(None, False, False), (None, True, True), (XPUDevice(None), False, False),
+     (XPUDevice(None, True), False, True), (XPUDevice(None, False), True, False)],
 )
-def test_xpu_graphs_default_and_override(monkeypatch, config, selection, expected):
+def test_xpu_graphs_default_and_override(monkeypatch, config, selection, supported, expected):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(generator, "_supports_xpu_graphs", lambda: supported)
 
     model = Mock(mog_input_proj=None)
     model.config.dep_former_head = "ar"

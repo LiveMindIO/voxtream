@@ -43,8 +43,11 @@ brew install espeak-ng
 For Intel Arc, use the [XPU fork installation commands](AGENTS.md) instead
 of the PyPI package below. Use `--device xpu` for the first visible Intel GPU,
 or `--device xpu:1` for a particular GPU. Omit `--device` to use the configured
-device, or pass `--device auto` to try CUDA, then XPU, then CPU. XPU uses graph replay by default.
-Use `--no-xpu-graphs` on devices or drivers without graph capture support.
+device, or pass `--device auto` to try CUDA, then XPU, then CPU. On XPU,
+`--xpu-graphs auto` (the default unless overridden in the preset) probes graph
+record and replay on the selected GPU. Unsupported devices use eager inference.
+Use `--xpu-graphs false` to disable replay or `--xpu-graphs true` to force it.
+In a preset, omit `xpu_graphs` or use `null` for automatic detection.
 
 Set `device_configuration` on `SpeechGeneratorConfig`. For example, this JSON
 uses four threads for PyTorch and GGUF **if CPU is selected**:

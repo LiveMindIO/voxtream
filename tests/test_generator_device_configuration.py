@@ -76,6 +76,9 @@ def test_json_round_trip(preset, device):
     "args,expected",
     [
         ([], XPUDevice(1, xpu_graphs=False)),
+        (["--xpu-graphs", "auto"], XPUDevice(1, None)),
+        (["--xpu-graphs", "true"], XPUDevice(1, True)),
+        (["--xpu-graphs", "false"], XPUDevice(1, False)),
         (["--device", "auto"], None),
         (["--device", "cpu"], CPUDevice()),
     ],

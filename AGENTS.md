@@ -25,8 +25,8 @@ source .venv/bin/activate
 ```
 
 Run `voxtream --device xpu -t "Hello from Arc" -o trial.wav` to exercise the
-default VoXtream3 checkpoint. XPU graph replay is enabled by default and requires
-a device and driver supporting graph capture. Use `--no-xpu-graphs` for eager inference.
+default VoXtream3 checkpoint. `--xpu-graphs auto` probes graph support on the
+selected device; `false` forces eager inference and `true` forces graph replay.
 The VoXtream2 acoustic codebook loop does not apply to the VoXtream3 MoG head.
 Upstream copies the latent buffers and constructs a fresh token frame before
 the next replay.

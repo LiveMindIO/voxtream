@@ -240,7 +240,7 @@ class CUDADevice:
 @dataclass
 class XPUDevice:
     device_id: int | None
-    xpu_graphs: bool = True
+    xpu_graphs: bool | None = None
 
 @dataclass
 class CPUDevice:
@@ -292,8 +292,12 @@ class DeviceConfiguration:
             type(selection.device_id) is not int or selection.device_id < 0
         ):
             raise ValueError("device_id must be a non-negative integer or null")
-        if isinstance(selection, XPUDevice) and not isinstance(selection.xpu_graphs, bool):
-            raise ValueError("xpu_graphs must be a boolean")
+        if (
+            isinstance(selection, XPUDevice)
+            and selection.xpu_graphs is not None
+            and not isinstance(selection.xpu_graphs, bool)
+        ):
+            raise ValueError("xpu_graphs must be a boolean or null")
         fallback = CPUDevice(**options.pop("cpu_fallback", {}))
         return cls(device_selection=selection, cpu_fallback=fallback, **options)
 
