@@ -1,4 +1,5 @@
 import json
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -54,10 +55,13 @@ def test_xpu_takes_precedence_over_cuda_and_cpu_gguf(monkeypatch, config):
 def test_xpu_graphs_default_and_override(monkeypatch, config, selection, expected):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
 
-    def initialize(self, config, spk_rate_config, compile, selected, xpu_graphs):
-        assert selected == torch.device("xpu:0")
-        assert xpu_graphs is expected
-
-    monkeypatch.setattr(generator.SpeechGenerator, "_initialize_on_device", initialize)
+    model = Mock(mog_input_proj=None)
+    model.config.dep_former_head = "ar"
+    model.config.languages = ()
+    monkeypatch.setattr(generator, "load_generator_model", lambda **kwargs: (model, {}))
+    for name in ("load_mimi_model", "load_speaker_encoder", "ESpeak", "LazySidonSE"):
+        monkeypatch.setattr(generator, name, Mock())
+    monkeypatch.setattr(generator, "patch_kv_cache_for_cuda_graph", lambda: None)
     config.device_configuration = DeviceConfiguration(selection)
     generator.SpeechGenerator(config)
+    assert isinstance(model._temp_former, generator.CUDAGraphed) is expected

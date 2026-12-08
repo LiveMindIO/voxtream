@@ -117,12 +117,6 @@ class SpeechGenerator:
         not installed.
         """
         selected = config.device_configuration.resolve_device()
-        device_selection = config.device_configuration.device_selection
-        xpu_graphs = (
-            device_selection.xpu_graphs
-            if isinstance(device_selection, XPUDevice)
-            else selected.type == "xpu"
-        )
         device_scope = nullcontext
         if selected.type != "cpu":
             backend = torch.cuda if selected.type == "cuda" else torch.xpu
@@ -132,9 +126,7 @@ class SpeechGenerator:
             self.generate_stream = context_decorator(device_scope, self.generate_stream)
             self.encode_prompt = context_decorator(device_scope, self.encode_prompt)
         with device_scope():
-            self._initialize_on_device(
-                config, spk_rate_config, compile, selected, xpu_graphs
-            )
+            self._initialize_on_device(config, spk_rate_config, compile, selected)
 
     def _initialize_on_device(
         self,
@@ -142,7 +134,6 @@ class SpeechGenerator:
         spk_rate_config: Dict[str, Dict[str, list | float]] | None,
         compile: bool,
         selected: torch.device,
-        xpu_graphs: bool,
     ) -> None:
         self.config = config
         self.logger = logging.getLogger("voxtream")
@@ -231,6 +222,10 @@ class SpeechGenerator:
         )
         self._autocast_ctx = autocast_ctx(device=device, dtype=dtype)
 
+        selection = config.device_configuration.device_selection
+        xpu_graphs = device_type == "xpu" and (
+            not isinstance(selection, XPUDevice) or selection.xpu_graphs
+        )
         if device_type == "cuda" or (device_type == "xpu" and (compile or xpu_graphs)):
             mog = self.model.config.dep_former_head == "mog"
             graph = partial(CUDAGraphed, graph_device=device_type)
