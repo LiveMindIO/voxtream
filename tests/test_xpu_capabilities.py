@@ -44,6 +44,8 @@ def test_driver_capability_matches_selected_platform_and_uuid(
 
     ur.urPlatformGetInfo.side_effect = platform_info
     ur.urDeviceGetInfo.side_effect = device_info
-    assert caps.graph_record_and_replay("b", b"\x02" * 16) is expected
+    assert caps.supports_graph_record_and_replay(
+        device_platform_name="b", device_uuid=b"\x02" * 16
+    ) is expected
     assert ur.urDeviceRelease.call_count == ur.urAdapterRelease.call_count == 2
     ur.urLoaderTearDown.assert_called_once()

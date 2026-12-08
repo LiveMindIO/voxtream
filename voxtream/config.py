@@ -7,7 +7,7 @@ from typing import Annotated, Dict
 import torch
 from typing_extensions import deprecated
 
-from voxtream.utils.xpu_capabilities import graph_record_and_replay
+from voxtream.utils.xpu_capabilities import supports_graph_record_and_replay
 
 _CPU_THREADS_DEPRECATION = (
     "SpeechGeneratorConfig.cpu_threads is deprecated; use CPUDevice.cpu_threads"
@@ -246,7 +246,9 @@ class XPUDevice:
 
     def _supports_xpu_graphs(self) -> bool:
         props = torch.xpu.get_device_properties(self.device_id if self.device_id is not None else 0)
-        return graph_record_and_replay(props.platform_name, bytes(props.uuid.bytes))
+        return supports_graph_record_and_replay(
+            device_platform_name=props.platform_name, device_uuid=bytes(props.uuid.bytes)
+        )
 
 @dataclass
 class CPUDevice:

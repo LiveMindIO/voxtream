@@ -31,7 +31,7 @@ def _read_info(get, handle, prop, buffer):
     )
 
 
-def graph_record_and_replay(platform_name: str, uuid: bytes) -> bool:
+def supports_graph_record_and_replay(device_platform_name: str, device_uuid: bytes) -> bool:
     try:
         ur = ct.CDLL(
             "ur_loader.dll" if sys.platform == "win32" else "libur_loader.so.0"
@@ -40,9 +40,9 @@ def graph_record_and_replay(platform_name: str, uuid: bytes) -> bool:
         return False
 
     # Match both platform and UUID: OpenCL and Level Zero can expose the same GPU.
-    platform_bytes = platform_name.encode()
+    platform_bytes = device_platform_name.encode()
     name = ct.create_string_buffer(len(platform_bytes) + 1)
-    device_uuid = (ct.c_ubyte * 16)()
+    uuid_buffer = (ct.c_ubyte * 16)()
     with ExitStack() as stack:
         if ur.urLoaderInit(0, None):
             return False
@@ -65,9 +65,9 @@ def graph_record_and_replay(platform_name: str, uuid: bytes) -> bool:
                 ):
                     if (
                         not _read_info(
-                            ur.urDeviceGetInfo, device, UR_DEVICE_INFO_UUID, device_uuid
+                            ur.urDeviceGetInfo, device, UR_DEVICE_INFO_UUID, uuid_buffer
                         )
-                        or bytes(device_uuid) != uuid
+                        or bytes(uuid_buffer) != device_uuid
                     ):
                         continue
                     supported = ct.c_uint8()
