@@ -25,7 +25,7 @@ def test_accelerator_execution(
 ):
     speaker = generator.SpeechGenerator.__new__(generator.SpeechGenerator)
     probe = Mock(return_value=True)
-    monkeypatch.setattr(generator, "_supports_xpu_graphs", probe)
+    monkeypatch.setattr(XPUDevice, "_supports_xpu_graphs", probe)
     speaker.config = SimpleNamespace(phone_kv_cache=True)
     speaker.ctx = SimpleNamespace(dtype=torch.bfloat16, batch_size=2)
     model = speaker.model = Mock()

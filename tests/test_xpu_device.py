@@ -54,7 +54,7 @@ def test_xpu_takes_precedence_over_cuda_and_cpu_gguf(monkeypatch, config):
 )
 def test_xpu_graphs_default_and_override(monkeypatch, config, selection, supported, expected):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
-    monkeypatch.setattr(generator, "_supports_xpu_graphs", lambda: supported)
+    monkeypatch.setattr(XPUDevice, "_supports_xpu_graphs", lambda self: supported)
 
     model = Mock(mog_input_proj=None)
     model.config.dep_former_head = "ar"

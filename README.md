@@ -44,8 +44,9 @@ For Intel Arc, use the [XPU fork installation commands](AGENTS.md) instead
 of the PyPI package below. Use `--device xpu` for the first visible Intel GPU,
 or `--device xpu:1` for a particular GPU. Omit `--device` to use the configured
 device, or pass `--device auto` to try CUDA, then XPU, then CPU. On XPU,
-`--xpu-graphs auto` (the default unless overridden in the preset) probes graph
-record and replay on the selected GPU. Unsupported devices use eager inference.
+`--xpu-graphs auto` (the default unless overridden in the preset) reads the
+selected GPU's graph record-and-replay capability from Intel's Unified Runtime.
+If the capability is absent or unavailable, inference runs eagerly.
 Use `--xpu-graphs false` to disable replay or `--xpu-graphs true` to force it.
 In a preset, omit `xpu_graphs` or use `null` for automatic detection.
 
