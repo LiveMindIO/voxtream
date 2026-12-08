@@ -7,11 +7,11 @@ import torch
 
 @dataclass
 class CUDADevice:
-    device_ids: set[int] | None = None
+    device_id: int = 0
 
 @dataclass
 class XPUDevice:
-    device_ids: set[int] | None = None
+    device_id: int = 0
 
 @dataclass
 class CPUDevice:
@@ -35,17 +35,13 @@ class DeviceConfiguration:
                 raise ValueError("num_threads must be positive")
             case None | CPUDevice():
                 return torch.device("cpu")
-            case CUDADevice(device_ids=ids):
+            case CUDADevice(device_id=index):
                 kind, backend = "cuda", torch.cuda
-            case XPUDevice(device_ids=ids):
+            case XPUDevice(device_id=index):
                 kind, backend = "xpu", torch.xpu
 
-        if ids is not None and any(index < 0 for index in ids):
-            raise ValueError("device IDs must be non-negative")
-        if backend.is_available():
-            for index in range(backend.device_count()):
-                if ids is None or index in ids:
-                    return torch.device(kind, index)
+        if backend.is_available() and 0 <= index < backend.device_count():
+            return torch.device(kind, index)
         raise ValueError(f"No visible {kind.upper()} device matches {self.device_selection!r}")
 
 
@@ -57,9 +53,9 @@ def parse_device(text: str) -> DeviceSelection | None:
     backend, separator, index = text.partition(":")
     if separator and not index.isdecimal():
         raise ValueError(f"Invalid device index: {text}")
-    ids = {int(index)} if separator else None
+    device_id = int(index) if separator else 0
     if backend == "cuda":
-        return CUDADevice(ids)
+        return CUDADevice(device_id)
     if backend == "xpu":
-        return XPUDevice(ids)
+        return XPUDevice(device_id)
     raise ValueError(f"Unsupported inference device: {text}")

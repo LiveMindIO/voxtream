@@ -25,7 +25,7 @@ def test_missing_xpu_is_rejected_before_model_loading(monkeypatch, index, config
     monkeypatch.setattr(torch.xpu, "device_count", lambda: 2)
     with pytest.raises(ValueError):
         generator.SpeechGenerator(
-            config, device_configuration=DeviceConfiguration(XPUDevice({index}))
+            config, device_configuration=DeviceConfiguration(XPUDevice(index))
         )
 
 
@@ -47,3 +47,22 @@ def test_xpu_takes_precedence_over_cuda_and_cpu_gguf(monkeypatch, config):
         generator.SpeechGenerator(
             config, device_configuration=DeviceConfiguration(XPUDevice())
         )
+
+
+@pytest.mark.parametrize("selection", [None, XPUDevice()])
+@pytest.mark.parametrize(
+    "options,expected", [({}, True), ({"xpu_graphs": False}, False)]
+)
+def test_xpu_graphs_default_and_override(
+    monkeypatch, config, selection, options, expected
+):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+
+    def initialize(self, config, spk_rate_config, compile, selected, xpu_graphs):
+        assert selected == torch.device("xpu:0")
+        assert xpu_graphs is expected
+
+    monkeypatch.setattr(generator.SpeechGenerator, "_initialize_on_device", initialize)
+    generator.SpeechGenerator(
+        config, device_configuration=DeviceConfiguration(selection), **options
+    )

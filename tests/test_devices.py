@@ -31,8 +31,8 @@ def test_auto_selects_first_visible_device(hardware, cuda, xpu, expected):
 @pytest.mark.parametrize(
     "selection,expected",
     [
-        (CUDADevice({3, 1, 9}), "cuda:1"),
-        (XPUDevice({2, 0}), "xpu:0"),
+        (CUDADevice(1), "cuda:1"),
+        (XPUDevice(2), "xpu:2"),
         (parse_device("xpu:2"), "xpu:2"),
         (parse_device("cuda"), "cuda:0"),
         (parse_device("cpu"), "cpu"),
@@ -45,7 +45,7 @@ def test_explicit_selection(hardware, selection, expected):
 
 
 @pytest.mark.parametrize(
-    "selection", [CUDADevice(), XPUDevice(set()), XPUDevice({9}), CPUDevice(0)]
+    "selection", [CUDADevice(), XPUDevice(-1), XPUDevice(9), CPUDevice(0)]
 )
 def test_invalid_selection_does_not_fall_back(hardware, selection):
     hardware(0, 1)

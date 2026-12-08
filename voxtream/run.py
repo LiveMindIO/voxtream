@@ -40,7 +40,10 @@ def main():
         help="auto (CUDA, then XPU, then CPU), cpu, cuda[:N], or xpu[:N]",
     )
     parser.add_argument(
-        "--xpu-graphs", action="store_true", help="Trial XPU graph replay"
+        "--xpu-graphs",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Use graph replay on XPU (default: enabled on XPU)",
     )
     parser.add_argument(
         "-pa",
