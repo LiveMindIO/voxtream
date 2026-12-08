@@ -1,10 +1,16 @@
 import json
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Dict
+from typing import Annotated, Dict
 
-from voxtream.devices import DeviceConfiguration
+from typing_extensions import deprecated
+
+from voxtream.devices import CPUDevice, DeviceConfiguration
+
+_CPU_THREADS_DEPRECATION = (
+    "SpeechGeneratorConfig.cpu_threads is deprecated; use CPUDevice.cpu_threads"
+)
 
 
 @dataclass
@@ -190,7 +196,7 @@ class SpeechGeneratorConfig:
     gguf_dir: str
     # CPU threads of PyTorch and llama.cpp. None gives PyTorch up to 8 cores and
     # llama.cpp the performance cores.
-    cpu_threads: int | None = None  # Deprecated compatibility fallback.
+    cpu_threads: Annotated[int | None, deprecated(_CPU_THREADS_DEPRECATION)] = None
     device_configuration: DeviceConfiguration = field(
         default_factory=DeviceConfiguration
     )
@@ -205,16 +211,15 @@ class SpeechGeneratorConfig:
             raise TypeError("device_configuration must be a configuration object")
         if self.cpu_threads is not None:
             warnings.warn(
-                "SpeechGeneratorConfig.cpu_threads is deprecated; use device_configuration.cpu_threads",
+                _CPU_THREADS_DEPRECATION,
                 DeprecationWarning,
                 stacklevel=2,
             )
 
-    @property
-    def effective_cpu_threads(self) -> int | None:
-        if self.device_configuration.cpu_threads is not None:
-            return self.device_configuration.cpu_threads
-        return self.cpu_threads
+            if self.device_configuration.cpu_fallback.cpu_threads is None:
+                self.device_configuration = replace(
+                    self.device_configuration, cpu_fallback=CPUDevice(self.cpu_threads)
+                )
 
     @classmethod
     def load(cls, path: str | Path) -> "SpeechGeneratorConfig":
@@ -225,8 +230,5 @@ class SpeechGeneratorConfig:
         """JSON-ready preset with the effective thread count in its current location."""
         data = vars(self).copy()
         del data["cpu_threads"]
-        data["device_configuration"] = {
-            **self.device_configuration.to_dict(),
-            "cpu_threads": self.effective_cpu_threads,
-        }
+        data["device_configuration"] = self.device_configuration.to_dict()
         return data

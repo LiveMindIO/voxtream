@@ -159,7 +159,10 @@ class SpeechGenerator:
             gguf = False
         gguf_args = None
         if gguf:
-            gguf_args = dict(dir=config.gguf_dir, threads=config.effective_cpu_threads)
+            gguf_args = dict(
+                dir=config.gguf_dir,
+                threads=config.device_configuration.cpu_device.cpu_threads,
+            )
         dtype = DTYPE_MAP[device_type]
         batch_size = 1 if config.cfg_gamma is None else 2
 
@@ -264,7 +267,7 @@ class SpeechGenerator:
                 phone_encoder = self.model.phone_sink_attention
                 phone_encoder.enable_graph(graph(phone_encoder._step))
         elif device_type == "cpu":
-            configure_cpu_threads(config.effective_cpu_threads)
+            configure_cpu_threads(config.device_configuration.cpu_device.cpu_threads)
 
         # A model that leaves acoustic codebooks unquantized hands the Mimi decoder
         # their latent; its latents are Mimi's divided by a scalar (`mog_codebooks`)

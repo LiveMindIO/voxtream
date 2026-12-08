@@ -50,10 +50,12 @@ Set `device_configuration` on `SpeechGeneratorConfig`. For example, this JSON
 uses four threads for PyTorch and GGUF **if CPU is selected**:
 
 ```json
-"device_configuration": {"device_selection": "auto", "cpu_threads": 4}
+{"device_configuration": {"device_selection": null, "cpu_fallback": {"cpu_threads": 4}}}
 ```
 
-Use `"device_selection": "xpu:1"` with `"xpu_graphs": false` for eager inference
+Use `"device_selection": {"type": "cpu", "cpu_threads": 4}` to force CPU,
+or `{"type": "cuda", "device_id": 1}` to select CUDA GPU 1.
+Use `"device_selection": {"type": "xpu", "device_id": 1, "xpu_graphs": false}` for eager inference
 on Intel GPU 1, or set `config.device_configuration = DeviceConfiguration(XPUDevice(1, xpu_graphs=False))`
 in Python. Import both classes from `voxtream.devices`. The legacy top-level
 `cpu_threads` is deprecated; its value is still used when the nested thread

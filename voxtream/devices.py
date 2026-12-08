@@ -1,6 +1,6 @@
 """Select one inference device from process-visible PyTorch devices."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 
 import torch
 
@@ -16,15 +16,6 @@ class XPUDevice:
 
 @dataclass
 class CPUDevice:
-    pass
-
-
-DeviceSelection = CUDADevice | XPUDevice | CPUDevice
-
-
-@dataclass(frozen=True)
-class DeviceConfiguration:
-    device_selection: DeviceSelection | None = None
     cpu_threads: int | None = None
 
     def __post_init__(self) -> None:
@@ -33,33 +24,60 @@ class DeviceConfiguration:
         ):
             raise ValueError("cpu_threads must be a positive integer or null")
 
+
+DeviceSelection = CUDADevice | XPUDevice | CPUDevice
+
+
+@dataclass(frozen=True)
+class DeviceConfiguration:
+    device_selection: DeviceSelection | None = None
+    cpu_fallback: CPUDevice = field(default_factory=CPUDevice)
+
+    @property
+    def cpu_device(self) -> CPUDevice:
+        selection = self.device_selection
+        if isinstance(selection, CPUDevice) and selection.cpu_threads is not None:
+            return selection
+        return self.cpu_fallback
+
     @classmethod
     def from_dict(cls, data: dict) -> "DeviceConfiguration":
         options = dict(data)
-        name = options.pop("device_selection", None)
-        if name is not None and not isinstance(name, str):
-            raise ValueError("device_selection must be a device name or null")
-        selection = parse_device(name) if name is not None else None
-        if "xpu_graphs" in options:
-            graphs = options.pop("xpu_graphs")
-            if not isinstance(selection, XPUDevice) or not isinstance(graphs, bool):
-                raise ValueError("xpu_graphs requires an XPU selection and a boolean value")
-            selection = XPUDevice(selection.device_id, xpu_graphs=graphs)
-        return cls(device_selection=selection, **options)
+        match options.pop("device_selection", None):
+            case None:
+                selection = None
+            case {"type": "cpu", **settings}:
+                selection = CPUDevice(**settings)
+            case {"type": "cuda", **settings}:
+                selection = CUDADevice(**settings)
+            case {"type": "xpu", **settings}:
+                selection = XPUDevice(**settings)
+            case _:
+                raise ValueError("device_selection must be null or an object with type cpu, cuda, or xpu")
+        if isinstance(selection, (CUDADevice, XPUDevice)) and (
+            type(selection.device_id) is not int or selection.device_id < 0
+        ):
+            raise ValueError("device_id must be a non-negative integer")
+        if isinstance(selection, XPUDevice) and not isinstance(selection.xpu_graphs, bool):
+            raise ValueError("xpu_graphs must be a boolean")
+        fallback = CPUDevice(**options.pop("cpu_fallback", {}))
+        return cls(device_selection=selection, cpu_fallback=fallback, **options)
 
     def to_dict(self) -> dict:
-        options = {"cpu_threads": self.cpu_threads}
-        match self.device_selection:
+        selection = self.device_selection
+        match selection:
             case None:
-                device = "auto"
+                device = None
             case CPUDevice():
-                device = "cpu"
-            case CUDADevice(device_id=index):
-                device = f"cuda:{index}"
-            case XPUDevice(device_id=index, xpu_graphs=graphs):
-                device = f"xpu:{index}"
-                options["xpu_graphs"] = graphs
-        return {"device_selection": device, **options}
+                device = {"type": "cpu", **asdict(selection)}
+            case CUDADevice():
+                device = {"type": "cuda", **asdict(selection)}
+            case XPUDevice():
+                device = {"type": "xpu", **asdict(selection)}
+        result = {"device_selection": device}
+        if self.cpu_fallback.cpu_threads is not None:
+            result["cpu_fallback"] = asdict(self.cpu_fallback)
+        return result
 
     def resolve_device(self) -> torch.device:
         match self.device_selection:

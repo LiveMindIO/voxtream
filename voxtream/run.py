@@ -123,7 +123,9 @@ def main():
 
     devices = config.device_configuration
     if hasattr(args, "device"):
-        devices = replace(devices, device_selection=args.device)
+        devices = replace(
+            devices, device_selection=args.device, cpu_fallback=devices.cpu_device
+        )
     if args.xpu_graphs is not None:
         selected = devices.resolve_device()
         if selected.type == "xpu":

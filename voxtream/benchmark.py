@@ -87,7 +87,9 @@ def main():
     fpl = np.mean(first_packet_latency) * 1000
     device = speech_generator.ctx.device
     backend = "llama.cpp q8_0" if speech_generator.gguf else f"PyTorch {device}"
-    threads = config.effective_cpu_threads if device == "cpu" else None
+    threads = (
+        config.device_configuration.cpu_device.cpu_threads if device == "cpu" else None
+    )
     print(f"Backend: {backend}" + (f", {threads} threads" if threads else ""))
     print(f"First packet latency: {round(fpl)} ms")
     print(f"RTF: {round(rtf, 3)}")
