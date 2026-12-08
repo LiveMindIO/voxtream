@@ -10,7 +10,6 @@ import numpy as np
 import torch
 import torch._inductor.config
 from moshi.utils.compile import CUDAGraphed
-from silero_vad import load_silero_vad
 
 torch.set_float32_matmul_precision("medium")
 torch._inductor.config.fx_graph_cache = True
@@ -101,12 +100,25 @@ def _once_per_stage(on_stage: Callable[[str], None]) -> Callable[[str], None]:
     return report
 
 
+def _xpu_graph(device_index: int, func: Callable) -> Callable:
+    replay = CUDAGraphed(func, graph_device="xpu")
+
+    def on_device(*args):
+        with torch.xpu.device(device_index):
+            return replay(*args)
+
+    return on_device
+
+
 class SpeechGenerator:
     def __init__(
         self,
         config: SpeechGeneratorConfig,
         spk_rate_config: Dict[str, Dict[str, list | float]] = None,
         compile: bool = False,
+        *,
+        xpu_device: int | None = None,
+        xpu_graphs: bool = False,
     ):
         """
         Without a GPU, the transformer stacks run through llama.cpp (q8_0) when
@@ -118,7 +130,16 @@ class SpeechGenerator:
         self.logger = logging.getLogger("voxtream")
         self.spk_rate_config = spk_rate_config
 
-        gguf = config.gguf and not torch.cuda.is_available()
+        if xpu_device is None:
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+        else:
+            if not 0 <= xpu_device < torch.xpu.device_count():
+                raise ValueError(f"No visible XPU with index {xpu_device}")
+            device = f"xpu:{xpu_device}"
+        device_type = torch.device(device).type
+        if xpu_graphs and device_type != "xpu":
+            raise ValueError("xpu_graphs requires an explicit xpu_device")
+        gguf = config.gguf and device_type == "cpu"
         if gguf and importlib.util.find_spec("llama_cpp") is None:
             self.logger.warning(
                 "llama-cpp-python is not installed; running the transformer stacks in "
@@ -128,11 +149,7 @@ class SpeechGenerator:
         gguf_args = None
         if gguf:
             gguf_args = dict(dir=config.gguf_dir, threads=config.cpu_threads)
-            # llama.cpp executes on the host, so the torch side stays on the CPU
-            device = "cpu"
-        else:
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-        dtype = DTYPE_MAP[device]
+        dtype = DTYPE_MAP[device_type]
         batch_size = 1 if config.cfg_gamma is None else 2
 
         model, vocab = load_generator_model(
@@ -171,8 +188,6 @@ class SpeechGenerator:
             reload_model=config.sidon_se_reload_model,
             logger=self.logger,
         )
-        vad = load_silero_vad()
-
         if config.phonemizer not in ("espeak", "espeak-lib"):
             raise ValueError(
                 f"phonemizer must be 'espeak' or 'espeak-lib', got {config.phonemizer!r}"
@@ -195,47 +210,49 @@ class SpeechGenerator:
             mimi_prompt=mimi_prompt,
             spk_enc=spk_enc,
             sidon_se=sidon_se,
-            vad=vad,
+            vad=None,
             frontends=LanguageFrontends(self.logger),
             languages=tuple(self.model.config.languages or ()),
             set_row_languages=self.model.set_row_languages,
         )
         self._autocast_ctx = autocast_ctx(device=device, dtype=dtype)
 
-        if self.ctx.device == "cuda":
+        if device_type == "cuda" or (device_type == "xpu" and (compile or xpu_graphs)):
             mog = self.model.config.dep_former_head == "mog"
+            graph = partial(_xpu_graph, xpu_device) if xpu_graphs else CUDAGraphed
             if compile:
+                mode = "default" if device_type == "xpu" else "max-autotune"
                 self.model._temp_former = torch.compile(
-                    model=self.model._temp_former, dynamic=False, mode="max-autotune"
+                    model=self.model._temp_former, dynamic=False, mode=mode
                 )
                 if not mog:
                     self.model._dep_former_init = torch.compile(
-                        model=self.model._dep_former, dynamic=False, mode="max-autotune"
+                        model=self.model._dep_former, dynamic=False, mode=mode
                     )
                 self.model._dep_former = torch.compile(
-                    model=self.model._dep_former, dynamic=False, mode="max-autotune"
+                    model=self.model._dep_former, dynamic=False, mode=mode
                 )
-            else:
+            if not compile or xpu_graphs:
                 patch_kv_cache_for_cuda_graph()
-                self.model._temp_former = CUDAGraphed(self.model._temp_former)
+                self.model._temp_former = graph(self.model._temp_former)
                 if not mog:
-                    self.model._dep_former_init = CUDAGraphed(self.model._dep_former)
-                    self.model._dep_former = CUDAGraphed(self.model._dep_former)
-            if mog and not compile:
+                    self.model._dep_former_init = graph(self.model._dep_former_init)
+                    self.model._dep_former = graph(self.model._dep_former)
+            if mog and (not compile or xpu_graphs):
                 # The MoG decoding of a frame is a single CUDA graph, its depth
                 # transformer steps included
-                self.model._generate_acoustic_mog = CUDAGraphed(
+                self.model._generate_acoustic_mog = graph(
                     partial(
                         self.model.generate_acoustic_mog,
                         dtype=dtype,
                         **self.model.mog_decoding_kwargs(config, batch_size == 2),
                     )
                 )
-            if config.phone_kv_cache:
+            if (device_type == "cuda" or xpu_graphs) and config.phone_kv_cache:
                 # a word of text is one forward of a fixed number of rows, one graph
                 phone_encoder = self.model.phone_sink_attention
-                phone_encoder.enable_graph(CUDAGraphed(phone_encoder._step))
-        else:
+                phone_encoder.enable_graph(graph(phone_encoder._step))
+        elif device_type == "cpu":
             configure_cpu_threads(config.cpu_threads)
 
         # A model that leaves acoustic codebooks unquantized hands the Mimi decoder

@@ -32,6 +32,8 @@ def print_languages(config: SpeechGeneratorConfig) -> None:
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--xpu-device", type=int, help="Use this visible Intel GPU index")
+    parser.add_argument("--xpu-graphs", action="store_true", help="Trial XPU graph replay")
     parser.add_argument(
         "-pa",
         "--prompt-audio",
@@ -108,7 +110,9 @@ def main():
         spk_rate_config = json.load(f)
 
     # the backend (`gguf`, `gguf_dir`) and the CPU threads come from the config
-    speech_generator = SpeechGenerator(config, spk_rate_config)
+    speech_generator = SpeechGenerator(
+        config, spk_rate_config, xpu_device=args.xpu_device, xpu_graphs=args.xpu_graphs
+    )
 
     if args.text is None:
         speech_generator.logger.error("No text provided.")

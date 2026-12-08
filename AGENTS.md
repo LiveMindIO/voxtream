@@ -1,0 +1,27 @@
+# VoXtream XPU fork
+
+The `xpu-voxtream3` branch targets the upstream 0.3.0 generator and LiveMindIO's
+`moshi` fork at `6076c6c`. Use Python 3.12, a PyTorch 2.16 XPU wheel,
+TorchAudio 2.11 XPU and TorchCodec 0.17 CPU. Install the Moshi fork and this
+checkout together. The `asr` extra installs Whisper for evaluation; keep it
+out of the XPU inference environment because it pulls generic Triton.
+
+From this checkout, with `realtime-multivoice-tts` beside it:
+
+```bash
+uv venv --python 3.12 .venv
+uv pip install . ../realtime-multivoice-tts/third_party/moshi-216/moshi \
+  'torch==2.16.0.dev20261130+xpu' 'torchaudio==2.11.0+xpu' 'torchcodec==0.17.0+cpu' \
+  --index https://download.pytorch.org/whl/nightly/xpu \
+  --index https://download.pytorch.org/whl/xpu --index https://download.pytorch.org/whl/cpu \
+  --index https://pypi.org/simple --index-strategy unsafe-best-match
+uv pip check
+source .venv/bin/activate
+```
+
+Run `voxtream --xpu-device 0 -t "Hello from Arc" -o trial.wav` to exercise the
+default VoXtream3 checkpoint. `--xpu-graphs` is experimental and requires a
+device and driver supporting graph capture. Leave it off for an eager baseline.
+The VoXtream2 acoustic codebook loop does not apply to the VoXtream3 MoG head.
+Upstream copies the latent buffers and constructs a fresh token frame before
+the next replay.

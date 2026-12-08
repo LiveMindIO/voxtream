@@ -365,8 +365,14 @@ def patch_kv_cache_for_cuda_graph() -> None:
     orig_update = KVCache.update
     orig_reset = KVCache.reset
 
+    def capturing(tensor: torch.Tensor) -> bool:
+        if tensor.device.type == "xpu":
+            with torch.xpu.device(tensor.device):
+                return torch.xpu.is_current_stream_capturing()
+        return tensor.is_cuda and torch.cuda.is_current_stream_capturing()
+
     def _update(self, k_val, v_val):
-        if torch.cuda.is_current_stream_capturing():
+        if capturing(k_val):
             bsz, _, seq_len, _ = k_val.shape
             if bsz > self.k_cache.shape[0]:
                 raise ValueError(
@@ -382,7 +388,7 @@ def patch_kv_cache_for_cuda_graph() -> None:
         return orig_update(self, k_val, v_val)
 
     def _reset(self) -> None:
-        if torch.cuda.is_current_stream_capturing():
+        if capturing(self.k_cache):
             self.k_cache.zero_()
             self.v_cache.zero_()
             # Avoid .item() on CUDA tensor during capture.
