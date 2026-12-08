@@ -109,8 +109,7 @@ class SpeechGenerator:
         config: SpeechGeneratorConfig,
         spk_rate_config: Dict[str, Dict[str, list | float]] = None,
         compile: bool = False,
-        *,
-        device_configuration: DeviceConfiguration | None = DeviceConfiguration(None),
+        device_configuration: DeviceConfiguration = DeviceConfiguration(None),
     ):
         """
         Without a GPU, the transformer stacks run through llama.cpp (q8_0) when
@@ -118,8 +117,6 @@ class SpeechGenerator:
         `config.cpu_threads` threads; they fall back to PyTorch when llama-cpp-python is
         not installed.
         """
-        if device_configuration is None:
-            device_configuration = DeviceConfiguration(None)
         selected = device_configuration.resolve_device()
         device_selection = device_configuration.device_selection
         xpu_graphs = (
