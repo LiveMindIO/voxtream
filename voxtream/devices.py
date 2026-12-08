@@ -9,11 +9,9 @@ import torch
 class CUDADevice:
     device_ids: set[int] | None = None
 
-
 @dataclass
 class XPUDevice:
     device_ids: set[int] | None = None
-
 
 @dataclass
 class CPUDevice:
