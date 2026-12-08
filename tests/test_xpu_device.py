@@ -7,6 +7,10 @@ from voxtream import generator
 from voxtream.config import SpeechGeneratorConfig
 from voxtream.resources import find_file
 
+pytestmark = pytest.mark.skipif(
+    not torch.xpu.is_available(), reason="requires a visible Intel XPU"
+)
+
 
 @pytest.fixture
 def config():
