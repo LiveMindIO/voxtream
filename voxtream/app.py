@@ -1,75 +1,181 @@
+"""
+The gradio demo of VoXtream3, the multilingual model: built-in voices of every
+language (`herimor/voxtream3-prompts`) or an own prompt, the language of the text or
+"Auto", which detects the language of each word. VoXtream2, 2.1 and 2.5 have their
+own demo, `voxtream.app_voxtream2` (`voxtream2-app`).
+"""
+
 import argparse
-import json
-import uuid
 import warnings
-from pathlib import Path
+from typing import List, Mapping, Sequence, Tuple
 
 warnings.filterwarnings("ignore", category=UserWarning)
 
 import gradio as gr
-import numpy as np
-import soundfile as sf
 
 from voxtream.config import SpeechGeneratorConfig
 from voxtream.generator import SpeechGenerator
+from voxtream.resources import find_file
 from voxtream.utils.app import (
     CUSTOM_CSS,
     AppConfig,
-    GenerationControl,
-    SpeakingRateState,
-    VisualizationState,
+    BuiltinVoices,
+    PromptCache,
     build_low_latency_audio_head,
-    clear_outputs,
-    empty_rate_plot,
-    float32_to_int16,
     load_app_config,
-    render_audio_stream,
-    render_text_progress,
+    load_default_texts,
 )
-from voxtream.utils.generator import (
-    existing_file,
-    text_generator,
+from voxtream.utils.app_demo import (
+    DemoControls,
+    add_common_args,
+    advanced_options,
+    build_generation_runner,
+    describe_backend,
+    encode_prompts,
+    generation_outputs,
+    generation_panel,
+    load_generator,
+    open_prompt_cache,
+    output_components,
+    own_gradio_temp_dir,
+    prompt_enhancement_available,
+    require_fast_backend,
+    require_model,
+    wire_generation_controls,
 )
-from voxtream.utils.generator.text import build_text_progress_metadata
+from voxtream.utils.generator.text import ENGLISH, resolve_language
+from voxtream.utils.text.language_detection import LanguageDetector
+from voxtream.utils.text.languages import language_name
+
+# where the voice of a generation comes from
+VOICE_BUILTIN = "Default prompt"
+VOICE_OWN = "Own prompt"
+# the voice the page opens with
+DEFAULT_VOICE_LANGUAGE = ENGLISH
+DEFAULT_VOICE_GENDER = "male"
+# the value of the text language that has it detected for each word
+AUTO_LANGUAGE = "auto"
+AUTO_LANGUAGE_CHOICE = ("Auto (detect the language of each word)", AUTO_LANGUAGE)
+LANGUAGE_INFO = (
+    "The text is spoken in this language, in the voice of the prompt, whatever "
+    "language it is in."
+)
+AUTO_LANGUAGE_INFO = (
+    "Auto: the language is detected for each word, so the text may switch language "
+    "(code switching)."
+)
+# above the language of the text: what to choose
+LANGUAGE_CHOICE_NOTE = (
+    "Choose **Auto** to have the language of the text detected, or a specific "
+    "language. For a text that switches between languages (code switching), "
+    "choose **Auto**."
+)
+# only Russian takes a written stress (`ru.stress.split_written_stress`)
+STRESS_INFO = "Russian: a + before a vowel sets the stress of its word (зам+ок)."
 
 
-def generation_button_updates(running: bool, paused: bool = False):
-    if not running:
-        return (
-            gr.update(visible=False),
-            gr.update(visible=False),
-            gr.update(visible=False),
-        )
-    if paused:
-        return (
-            gr.update(visible=False),
-            gr.update(visible=True, interactive=True),
-            gr.update(visible=True, interactive=True),
-        )
-    return (
-        gr.update(visible=True, interactive=True),
-        gr.update(visible=False),
-        gr.update(visible=False),
-    )
+def text_info(code: str | None) -> str:
+    """The description of the text box for the language of the text: the note on
+    the written stress with Russian alone; empty hides it."""
+    return STRESS_INFO if code == "ru" else ""
 
 
 def demo_app(
     config: SpeechGeneratorConfig,
     app_config: AppConfig,
-    demo_examples,
     synthesize_fn,
-    speaking_rate_state: SpeakingRateState,
-    generation_control: GenerationControl,
-):
+    controls: DemoControls,
+    languages: Sequence[Tuple[str, str]],
+    default_language: str | None = None,
+    voices: BuiltinVoices | None = None,
+    default_texts: Mapping[str, str] | None = None,
+    prompt_enhancement_available: bool = True,
+    auto_language: bool = False,
+) -> gr.Blocks:
+    """
+    Args:
+        synthesize_fn: `build_synthesize_fn`
+        controls: the state behind the page's controls
+        languages: `(name, code)` of the languages of the model (`language_choices`)
+        default_language: the language the page opens with
+        voices: the built-in voices; without any the page takes an own prompt alone
+        default_texts: the sentence of each language the text box is filled with
+        prompt_enhancement_available: offer the enhancement of the prompt (on a GPU)
+        auto_language: offer "Auto", which detects the language of each word
+    """
+    voices = voices or BuiltinVoices()
+    default_texts = dict(default_texts or {})
+    # a text equal to one of these is the page's and not the user's, so it is
+    # replaced when the language changes
+    page_texts = {text.strip() for text in default_texts.values()}
+    language_names = {code: name for name, code in languages}
+
+    def default_text(code: str | None) -> str:
+        return default_texts.get(code or "", default_texts.get(ENGLISH, ""))
+
+    def unedited(text: str | None) -> bool:
+        return not text or not text.strip() or text.strip() in page_texts
+
+    voice_languages = voices.languages()
+    builtin = bool(voice_languages)
+    if builtin:
+        voice_language_value = (
+            DEFAULT_VOICE_LANGUAGE
+            if DEFAULT_VOICE_LANGUAGE in voice_languages
+            else voice_languages[0]
+        )
+        initial_voice = voices.get(voice_language_value, DEFAULT_VOICE_GENDER)
+    else:
+        voice_language_value, initial_voice = None, None
+    initial_language = default_language
+    if builtin and voice_language_value in language_names:
+        initial_language = voice_language_value
+    initial_text = default_text(initial_language or ENGLISH)
+    text_language_choices = ([AUTO_LANGUAGE_CHOICE] if auto_language else []) + list(
+        languages
+    )
+
     with gr.Blocks(
         css=CUSTOM_CSS,
         head=build_low_latency_audio_head(app_config),
-        title="VoXtream2",
+        title="VoXtream3",
     ) as demo:
-        gr.Markdown("# VoXtream2 TTS demo")
+        gr.Markdown("# VoXtream3 TTS demo")
 
         with gr.Row(equal_height=True, elem_id="cols"):
             with gr.Column(scale=1, elem_id="left-col"):
+                voice_source = gr.Radio(
+                    choices=[VOICE_BUILTIN, VOICE_OWN],
+                    value=VOICE_BUILTIN if builtin else VOICE_OWN,
+                    label="Voice",
+                    visible=builtin,
+                )
+                with gr.Group(visible=builtin) as builtin_group:
+                    with gr.Row():
+                        voice_language = gr.Dropdown(
+                            choices=language_choices(voice_languages),
+                            value=voice_language_value,
+                            label="Language of the voice",
+                            filterable=True,
+                            visible=len(voice_languages) > 1,
+                            scale=1,
+                        )
+                        voice_gender = gr.Radio(
+                            choices=[("Male", "male"), ("Female", "female")],
+                            value=initial_voice.gender if initial_voice else "male",
+                            label="Gender",
+                            scale=1,
+                            min_width=200,
+                            elem_id="voice-gender",
+                        )
+                    voice_preview = gr.Audio(
+                        value=str(initial_voice.path) if initial_voice else None,
+                        type="filepath",
+                        label="Voice preview",
+                        interactive=False,
+                        show_download_button=False,
+                        show_share_button=False,
+                    )
                 prompt_audio = gr.Audio(
                     sources=["microphone", "upload"],
                     type="filepath",
@@ -77,321 +183,243 @@ def demo_app(
                         "Prompt audio (3-10 sec of target voice. "
                         f"Max {config.max_prompt_sec} sec)"
                     ),
+                    visible=not builtin,
                 )
-                with gr.Accordion("Advanced options", open=False):
-                    enable_speaking_rate = gr.Checkbox(
-                        label="Use speaking rate control", value=True
-                    )
-                    prompt_enhancement = gr.Checkbox(
-                        label="Prompt enhancement", value=False
-                    )
-                    prompt_enhancement_msg = gr.Markdown(
-                        "⚠️ First 3-5 runs may have higher latency due to model "
-                        "loading and warmup.",
-                        visible=False,
-                    )
-                    voice_activity_detection = gr.Checkbox(
-                        label="Voice activity detection", value=False
-                    )
-                    streaming_input = gr.Checkbox(label="Streaming input", value=False)
+                options = advanced_options(prompt_enhancement_available)
 
             with gr.Column(scale=1, elem_id="right-col"):
+                gr.Markdown(LANGUAGE_CHOICE_NOTE, visible=auto_language)
+                language = gr.Dropdown(
+                    choices=text_language_choices,
+                    value=initial_language,
+                    label="Language of the text",
+                    info=LANGUAGE_INFO,
+                    filterable=True,
+                )
                 target_text = gr.Textbox(
                     lines=4,
                     max_length=config.max_phone_tokens,
+                    value=initial_text,
                     label=(
                         "Target text (Required, "
                         f"max {config.max_phone_tokens} chars)"
                     ),
+                    info=text_info(initial_language),
                     placeholder="What you want the model to say",
                 )
-                output_audio = gr.Audio(
-                    label="Synthesized audio",
-                    interactive=False,
-                    streaming=False,
-                    autoplay=False,
-                    show_download_button=True,
-                    show_share_button=False,
-                    visible=False,
-                )
-                stream_audio = gr.HTML(
-                    render_audio_stream(app_config), elem_id="audio-stream-container"
-                )
+                detection_msg = gr.Markdown("", visible=False)
+                output_audio, stream_audio = output_components(app_config)
 
-        with gr.Row():
-            clear_btn = gr.Button("Clear", elem_id="clear", variant="secondary")
-            submit_btn = gr.Button(
-                "Submit", elem_id="submit", variant="primary", interactive=False
-            )
-            pause_btn = gr.Button(
-                "Pause", elem_id="pause", variant="secondary", visible=False
-            )
-            resume_btn = gr.Button(
-                "Resume", elem_id="resume", variant="primary", visible=False
-            )
-            stop_btn = gr.Button("Stop", elem_id="stop", variant="stop", visible=False)
-
-        validation_msg = gr.Markdown("", visible=False)
-        speaking_rate_control = gr.Slider(
-            minimum=app_config.speaking_rate_min,
-            maximum=app_config.speaking_rate_max,
-            step=app_config.speaking_rate_step,
-            value=app_config.speaking_rate_default,
-            label="Speaking rate (SPS). Change the speed of speech synthesis in real-time. ",
+        panel = generation_panel(
+            app_config, submit_interactive=builtin and bool(initial_text.strip())
         )
-        rate_plot = gr.HTML(empty_rate_plot(app_config), elem_id="rate-plot-container")
-        text_progress = gr.HTML(
-            render_text_progress(app_config, None), elem_id="text-progress-container"
-        )
+        wire_generation_controls(controls, options, panel)
 
-        def validate_inputs(audio, ttext):
-            if not audio:
+        def validate_inputs(source, audio, ttext):
+            if source != VOICE_BUILTIN and not audio:
                 return gr.update(
                     visible=True, value="⚠️ Please provide a prompt audio."
                 ), gr.update(interactive=False)
-            if not ttext.strip():
+            if not ttext or not ttext.strip():
                 return gr.update(
                     visible=True, value="⚠️ Please provide target text."
                 ), gr.update(interactive=False)
             return gr.update(visible=False, value=""), gr.update(interactive=True)
 
-        enable_speaking_rate.change(
-            fn=lambda enabled: gr.update(interactive=enabled),
-            inputs=enable_speaking_rate,
-            outputs=speaking_rate_control,
+        validation = dict(
+            fn=validate_inputs,
+            inputs=[voice_source, prompt_audio, target_text],
+            outputs=[panel.validation_msg, panel.submit_btn],
         )
-        prompt_enhancement.change(
-            fn=lambda enabled: gr.update(visible=enabled),
-            inputs=prompt_enhancement,
-            outputs=prompt_enhancement_msg,
+
+        # the voice: a built-in one or the user's own prompt
+        def show_voice_source(source):
+            own = source != VOICE_BUILTIN
+            return gr.update(visible=not own), gr.update(visible=own)
+
+        voice_source.change(
+            fn=show_voice_source,
+            inputs=voice_source,
+            outputs=[builtin_group, prompt_audio],
+            queue=False,
+        ).then(**validation, queue=False)
+
+        def preview_voice(code, gender):
+            voice = voices.get(code, gender)
+            return gr.update(value=str(voice.path) if voice else None)
+
+        for control in (voice_language, voice_gender):
+            control.change(
+                fn=preview_voice,
+                inputs=[voice_language, voice_gender],
+                outputs=voice_preview,
+                queue=False,
+            )
+
+        def select_voice_language(code):
+            """A voice of another language sets the language of the text to its own
+            (Auto included) and the text to that language's sentence, whatever the
+            text was; the text language may then be changed on its own."""
+            if code not in default_texts and ENGLISH in language_names:
+                code = ENGLISH  # no sentence of the language: the English one
+            if code not in language_names:
+                return gr.update(), gr.update(value=default_text(code))
+            return gr.update(value=code), gr.update(value=default_text(code))
+
+        # `input`: the user's choice and not a value set by the page
+        voice_language.input(
+            fn=select_voice_language,
+            inputs=voice_language,
+            outputs=[language, target_text],
+            queue=False,
         )
-        speaking_rate_control.release(
-            fn=lambda value: speaking_rate_state.update(value),
-            inputs=speaking_rate_control,
+
+        def select_text_language(code, text):
+            if code == AUTO_LANGUAGE or code not in default_texts or not unedited(text):
+                return gr.update()
+            return gr.update(value=default_texts[code])
+
+        language.input(
+            fn=select_text_language,
+            inputs=[language, target_text],
+            outputs=target_text,
+            queue=False,
+        )
+        language.change(
+            fn=lambda code: (
+                gr.update(
+                    info=AUTO_LANGUAGE_INFO if code == AUTO_LANGUAGE else LANGUAGE_INFO
+                ),
+                gr.update(info=text_info(code)),
+            ),
+            inputs=language,
+            outputs=[language, target_text],
             queue=False,
         )
 
         for inp in [prompt_audio, target_text]:
-            inp.change(
-                fn=validate_inputs,
-                inputs=[prompt_audio, target_text],
-                outputs=[validation_msg, submit_btn],
-            )
+            inp.change(**validation)
 
         def prepare_generation(speaking_rate, enable_rate):
-            generation_control.start()
-            speaking_rate_state.start(speaking_rate)
             return (
-                gr.update(value=None, visible=False),
-                gr.update(interactive=False),
-                empty_rate_plot(app_config, show_target=enable_rate),
-                render_text_progress(app_config, None),
-                render_audio_stream(app_config, session_id=uuid.uuid4().hex),
-                *generation_button_updates(running=True),
+                *controls.prepare_generation(speaking_rate, enable_rate),
+                gr.update(visible=False, value=""),
             )
 
-        submit_btn.click(
+        outputs = [
+            *generation_outputs(output_audio, stream_audio, options, panel),
+            detection_msg,
+        ]
+        panel.submit_btn.click(
             fn=prepare_generation,
-            inputs=[speaking_rate_control, enable_speaking_rate],
-            outputs=[
-                output_audio,
-                enable_speaking_rate,
-                rate_plot,
-                text_progress,
-                stream_audio,
-                pause_btn,
-                resume_btn,
-                stop_btn,
-            ],
+            inputs=[panel.speaking_rate_control, options.enable_speaking_rate],
+            outputs=outputs,
             show_progress="hidden",
         ).then(
             fn=synthesize_fn,
             inputs=[
                 prompt_audio,
                 target_text,
-                prompt_enhancement,
-                voice_activity_detection,
-                streaming_input,
-                speaking_rate_control,
-                enable_speaking_rate,
+                options.prompt_enhancement,
+                options.voice_activity_detection,
+                options.streaming_input,
+                panel.speaking_rate_control,
+                options.enable_speaking_rate,
+                panel.generation_session,
+                language,
+                voice_source,
+                voice_language,
+                voice_gender,
             ],
-            outputs=[
-                output_audio,
-                enable_speaking_rate,
-                rate_plot,
-                text_progress,
-                stream_audio,
-                pause_btn,
-                resume_btn,
-                stop_btn,
-            ],
+            outputs=outputs,
         )
 
-        def pause_generation():
-            generation_control.pause()
-            return generation_button_updates(running=True, paused=True)
-
-        def resume_generation():
-            generation_control.resume()
-            return generation_button_updates(running=True)
-
-        def stop_generation():
-            generation_control.stop()
-            speaking_rate_state.stop()
-            return generation_button_updates(running=False)
-
-        pause_btn.click(
-            fn=pause_generation,
-            inputs=[],
-            outputs=[pause_btn, resume_btn, stop_btn],
-            js=(
-                "() => { if (window.voxtreamLowLatencyAudio) { "
-                "window.voxtreamLowLatencyAudio.pause(); } return []; }"
-            ),
-            queue=False,
-        )
-        resume_btn.click(
-            fn=resume_generation,
-            inputs=[],
-            outputs=[pause_btn, resume_btn, stop_btn],
-            js=(
-                "() => { if (window.voxtreamLowLatencyAudio) { "
-                "window.voxtreamLowLatencyAudio.resume(); } return []; }"
-            ),
-            queue=False,
-        )
-        stop_btn.click(
-            fn=stop_generation,
-            inputs=[],
-            outputs=[pause_btn, resume_btn, stop_btn],
-            js=(
-                "() => { if (window.voxtreamLowLatencyAudio) { "
-                "window.voxtreamLowLatencyAudio.stop(); } return []; }"
-            ),
-            queue=False,
-        )
-
-        clear_btn.click(
-            fn=lambda: (
-                gr.update(value=None),
-                gr.update(value=""),
-                gr.update(value=None, visible=False),
+        def clear_generation(session_id):
+            return (
+                *controls.clear_generation(session_id),
                 gr.update(visible=False, value=""),
-                gr.update(interactive=False),
-                gr.update(interactive=True),
-                empty_rate_plot(app_config),
-                render_text_progress(app_config, None),
-                render_audio_stream(app_config, session_id=uuid.uuid4().hex),
-                *generation_button_updates(running=False),
+            )
+
+        panel.clear_btn.click(
+            fn=clear_generation,
+            inputs=panel.generation_session,
+            outputs=[
+                prompt_audio,
+                target_text,
+                output_audio,
+                panel.validation_msg,
+                panel.submit_btn,
+                options.enable_speaking_rate,
+                panel.rate_plot,
+                panel.text_progress,
+                stream_audio,
+                panel.pause_btn,
+                panel.resume_btn,
+                panel.stop_btn,
+                panel.generation_session,
+                detection_msg,
+            ],
+        )
+
+    return demo
+
+
+def build_synthesize_fn(
+    config: SpeechGeneratorConfig,
+    app_config: AppConfig,
+    speech_generator: SpeechGenerator,
+    controls: DemoControls,
+    prompt_cache: PromptCache | None = None,
+    voices: BuiltinVoices | None = None,
+    language_detector=None,
+    prompt_enhancement_available: bool = True,
+):
+    """
+    The generation of the page: a generator of updates of `demo_app`'s outputs.
+    `voices` are the built-in voices, `language_detector` the `LanguageDetector`
+    behind the "Auto" language (None: Auto takes the default language).
+    """
+    run_generation = build_generation_runner(
+        config, app_config, speech_generator, controls, prompt_cache
+    )
+    voices = voices or BuiltinVoices()
+    language_names = dict(
+        (code, name) for name, code in language_choices(speech_generator.languages)
+    )
+
+    def detect_language(text, prior):
+        """
+        The text as the pieces of each language, its language and a line of the page
+        that names what was found; None for the text when it has a language the model
+        cannot speak.
+        """
+        if language_detector is None:
+            return text, None, gr.update()
+        detection = language_detector.detect(text, prior=prior)
+        for warning in detection.warnings:
+            gr.Warning(warning)
+        if detection.error:
+            gr.Warning(detection.error)
+            return None, None, gr.update(visible=True, value=f"⚠️ {detection.error}")
+        found = list(
+            dict.fromkeys(
+                [
+                    *([detection.language] if detection.language else []),
+                    *(code for code, _ in detection.spans),
+                ]
+            )
+        )
+        names = ", ".join(language_names.get(code, code) for code in found)
+        if names:
+            gr.Info(f"Detected: {names}")
+        return (
+            detection.spans,
+            detection.language,
+            gr.update(
+                visible=bool(names),
+                value=f"Detected language{'s' if len(found) > 1 else ''}: {names}",
             ),
-            inputs=[],
-            outputs=[
-                prompt_audio,
-                target_text,
-                output_audio,
-                validation_msg,
-                submit_btn,
-                enable_speaking_rate,
-                rate_plot,
-                text_progress,
-                stream_audio,
-                pause_btn,
-                resume_btn,
-                stop_btn,
-            ],
         )
-
-        gr.Markdown("### Examples")
-        ex = gr.Examples(
-            examples=demo_examples,
-            inputs=[
-                prompt_audio,
-                target_text,
-                prompt_enhancement,
-                voice_activity_detection,
-                streaming_input,
-                speaking_rate_control,
-                enable_speaking_rate,
-            ],
-            outputs=[
-                output_audio,
-                enable_speaking_rate,
-                rate_plot,
-                text_progress,
-                stream_audio,
-                pause_btn,
-                resume_btn,
-                stop_btn,
-            ],
-            fn=synthesize_fn,
-            cache_examples=False,
-        )
-
-        ex.dataset.click(
-            fn=lambda: clear_outputs(app_config),
-            inputs=[],
-            outputs=[
-                output_audio,
-                rate_plot,
-                text_progress,
-                stream_audio,
-            ],
-            queue=False,
-        ).then(
-            fn=validate_inputs,
-            inputs=[prompt_audio, target_text],
-            outputs=[validation_msg, submit_btn],
-            queue=False,
-        )
-
-    demo.launch()
-
-
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "-c",
-        "--config",
-        type=existing_file,
-        help="Path to the config file",
-        default="configs/generator.json",
-    )
-    parser.add_argument(
-        "--app-config",
-        type=existing_file,
-        help="Path to the app config file",
-        default="configs/app.json",
-    )
-    parser.add_argument(
-        "--spk-rate-config",
-        type=existing_file,
-        help="Path to the speaking rate config file",
-        default="configs/speaking_rate.json",
-    )
-    parser.add_argument(
-        "--examples-config",
-        type=existing_file,
-        help="Path to the examples config file",
-        default="assets/examples.json",
-    )
-    args = parser.parse_args()
-
-    with open(args.config) as f:
-        config = SpeechGeneratorConfig(**json.load(f))
-
-    with open(args.spk_rate_config) as f:
-        spk_rate_config = json.load(f)
-
-    app_config = load_app_config(args.app_config)
-
-    with open(args.examples_config) as f:
-        examples_config = json.load(f)
-    demo_examples = examples_config.get("examples", [])
-
-    speech_generator = SpeechGenerator(config, spk_rate_config)
-    speaking_rate_state = SpeakingRateState(app_config.speaking_rate_default)
-    generation_control = GenerationControl()
-    chunk_size = int(config.mimi_sr * app_config.min_chunk_sec)
 
     def synthesize_fn(
         prompt_audio_path,
@@ -401,199 +429,166 @@ def main():
         streaming_input,
         speaking_rate_control,
         enable_speaking_rate=True,
+        generation_session_id="",
+        language=None,
+        voice_source=VOICE_OWN,
+        voice_language=None,
+        voice_gender=None,
     ):
-        stream_session_id = uuid.uuid4().hex
-        stream_seq = 0
-
-        if not prompt_audio_path or not target_text:
-            speaking_rate_state.stop()
-            generation_control.finish()
-            yield (
-                gr.update(value=None, visible=False),
-                gr.update(interactive=True),
-                empty_rate_plot(app_config, show_target=enable_speaking_rate),
-                render_text_progress(app_config, None),
-                render_audio_stream(app_config, session_id=stream_session_id),
-                *generation_button_updates(running=False),
-            )
-            return
-
-        speaking_rate_state.ensure_started(speaking_rate_control)
-        speaking_rate_gen = (
-            speaking_rate_state.values() if enable_speaking_rate else None
-        )
-        text_metadata = build_text_progress_metadata(
+        """
+        The updates of the page's outputs, the line on the detected languages last.
+        The prompt is the built-in voice of `voice_language` and `voice_gender` when
+        `voice_source` says so, else the audio of the page.
+        """
+        prior = cache_name = None
+        if voice_source == VOICE_BUILTIN:
+            voice = voices.get(voice_language, voice_gender)
+            prompt_audio_path = str(voice.path) if voice else None
+            prior = voice.language if voice else None
+            cache_name = voice.name if voice else None
+            if voice is None:
+                gr.Warning("No default prompt of this language: choose another one.")
+        if not prompt_enhancement_available:
+            prompt_enhancement = False
+        note = gr.update()
+        target_text = target_text or ""
+        language = language or None  # a cleared selector: the default language
+        if language == AUTO_LANGUAGE:
+            if target_text and target_text.strip():
+                target_text, language, note = detect_language(target_text, prior)
+            else:
+                language = None
+        first = True
+        for update in run_generation(
+            prompt_audio_path,
             target_text,
-            config=config,
-            phone_to_token=speech_generator.ctx.phone_to_token,
-            phonemizer=speech_generator.ctx.phonemizer,
-            max_phone_tokens=config.max_phone_tokens,
-        )
-        rate_window_sec = (
-            config.spk_rate_window_sec
-            if config.spk_rate_window_sec and config.spk_rate_window_sec > 0
-            else app_config.plot_window_sec
-        )
-        frame_sec = config.mimi_frame_ms / 1000.0
-        text_progress_delay_sec = (
-            app_config.audio_stream_start_delay_sec
-            + config.audio_delay_frames * frame_sec
-        )
-        visualization = VisualizationState(
-            text_metadata=text_metadata,
-            app_config=app_config,
-            rate_window_sec=rate_window_sec,
-            frame_sec=frame_sec,
-            text_progress_delay_sec=text_progress_delay_sec,
-            show_target=enable_speaking_rate,
-        )
+            prompt_enhancement,
+            voice_activity_detection,
+            streaming_input,
+            speaking_rate_control,
+            enable_speaking_rate,
+            generation_session_id,
+            language,
+            cache_name,
+        ):
+            yield (*update, note if first else gr.update())
+            first = False
 
-        stream = speech_generator.generate_stream(
-            prompt_audio_path=Path(prompt_audio_path),
-            text=text_generator(target_text) if streaming_input else target_text,
-            speaking_rate=speaking_rate_gen,
-            enhance_prompt=prompt_enhancement,
-            apply_vad=voice_activity_detection,
-            return_progress=True,
-            min_streaming_rtf=app_config.min_streaming_rtf,
-        )
+    return synthesize_fn
 
-        buffer = []
-        buffer_len = 0
-        total_buffer = []
-        stopped = False
 
-        stream_iter = iter(stream)
-        while True:
-            if not generation_control.wait_if_paused():
-                stopped = True
-                break
-            try:
-                frame, _, progress = next(stream_iter)
-            except StopIteration:
-                break
-            if generation_control.is_stopped():
-                stopped = True
-                break
+def parse_args(argv=None):
+    parser = add_common_args(
+        argparse.ArgumentParser(description="The gradio demo of VoXtream3"),
+        default_config="configs/generator.json",
+        cache_help="the built-in voices (--prompts)",
+    )
+    parser.add_argument(
+        "--prompts",
+        type=str,
+        default="herimor/voxtream3-prompts",
+        help="The built-in voices: a dataset on the HuggingFace Hub or a local "
+        "directory, with <language>/{male,female}.flac and metadata.jsonl. Empty "
+        "leaves the page with the user's own prompt alone",
+    )
+    parser.add_argument(
+        "--default-texts",
+        type=str,
+        default="assets/default_texts.json",
+        help="The sentence of each language the text box is filled with "
+        '({"languages": {"<code>": "<sentence>"}}); a language it lacks takes the '
+        "English one",
+    )
+    return parser.parse_args(argv)
 
-            buffer.append(frame)
-            total_buffer.append(frame)
-            buffer_len += frame.shape[0]
-            plot_update, text_update = visualization.update(progress)
 
-            if buffer_len >= chunk_size:
-                if generation_control.is_stopped():
-                    stopped = True
-                    break
-                audio = np.concatenate(buffer)
-                stream_seq += 1
-                yield (
-                    gr.update(),
-                    gr.update(),
-                    plot_update,
-                    text_update,
-                    render_audio_stream(
-                        app_config,
-                        session_id=stream_session_id,
-                        seq=stream_seq,
-                        sample_rate=config.mimi_sr,
-                        audio=float32_to_int16(audio),
-                        active=True,
-                    ),
-                    *generation_button_updates(
-                        running=True, paused=generation_control.is_paused()
-                    ),
-                )
+def language_choices(languages: Sequence[str]) -> List[Tuple[str, str]]:
+    """`(name, code)` of the languages of a model for the page, by name."""
+    return sorted((f"{language_name(code)} ({code})", code) for code in languages)
 
-                buffer = []
-                buffer_len = 0
 
-        stopped = stopped or generation_control.is_stopped()
-        if stopped and hasattr(stream, "close"):
-            stream.close()
-        final_text = visualization.final_text()
+def load_voices(args, languages: Sequence[str]) -> BuiltinVoices:
+    """The built-in voices of `--prompts` of the model's languages; none when they
+    cannot be had."""
+    if not args.prompts:
+        return BuiltinVoices()
+    try:
+        voices = BuiltinVoices.load(args.prompts, list(languages))
+    except Exception as exc:  # no network, no such dataset: the page goes on without
+        print(f"No built-in voices from {args.prompts}: {exc}")
+        return BuiltinVoices()
+    print(f"Built-in voices: {len(voices)} from {args.prompts}")
+    return voices
 
-        if buffer_len > 0 and not stopped:
-            final = np.concatenate(buffer)
-            nfade = min(int(config.mimi_sr * app_config.fade_out_sec), final.shape[0])
-            if nfade > 0:
-                fade = np.linspace(1.0, 0.0, nfade, dtype=np.float32)
-                final[-nfade:] *= fade
-            stream_seq += 1
-            yield (
-                gr.update(),
-                gr.update(),
-                visualization.latest_plot,
-                visualization.latest_text,
-                render_audio_stream(
-                    app_config,
-                    session_id=stream_session_id,
-                    seq=stream_seq,
-                    sample_rate=config.mimi_sr,
-                    audio=float32_to_int16(final),
-                    active=True,
-                ),
-                *generation_button_updates(
-                    running=True, paused=generation_control.is_paused()
-                ),
-            )
 
-        if len(total_buffer) > 0:
-            full_audio = np.concatenate(total_buffer)
-            nfade = min(
-                int(config.mimi_sr * app_config.fade_out_sec), full_audio.shape[0]
-            )
-            if nfade > 0:
-                fade = np.linspace(1.0, 0.0, nfade, dtype=np.float32)
-                full_audio[-nfade:] *= fade
+def build_prompt_cache(args) -> None:
+    """Encode the built-in voices into the cache."""
+    speech_generator = load_generator(args)
+    require_model(speech_generator, multilingual=True)
+    cache = PromptCache(args.prompt_cache_dir, speech_generator.config)
+    voices = load_voices(args, speech_generator.languages)
+    # a built-in voice reaches the generator as its own file
+    encode_prompts(
+        speech_generator, cache, [(str(voice.path), voice.name) for voice in voices]
+    )
 
-            file_path = f"/tmp/voxtream_{uuid.uuid4().hex}.wav"
-            sf.write(file_path, float32_to_int16(full_audio), config.mimi_sr)
 
-            speaking_rate_state.stop()
-            generation_control.finish()
-            yield (
-                gr.update(value=file_path, visible=True),
-                gr.update(interactive=True),
-                visualization.latest_plot,
-                final_text,
-                render_audio_stream(
-                    app_config,
-                    session_id=stream_session_id,
-                    seq=stream_seq + 1,
-                    sample_rate=config.mimi_sr,
-                    active=False,
-                    final=True,
-                ),
-                *generation_button_updates(running=False),
-            )
-        else:
-            speaking_rate_state.stop()
-            generation_control.finish()
-            yield (
-                gr.update(value=None, visible=False),
-                gr.update(interactive=True),
-                visualization.latest_plot,
-                final_text,
-                render_audio_stream(
-                    app_config,
-                    session_id=stream_session_id,
-                    seq=stream_seq + 1,
-                    sample_rate=config.mimi_sr,
-                    active=False,
-                    final=True,
-                ),
-                *generation_button_updates(running=False),
-            )
+def build_demo(args) -> gr.Blocks:
+    own_gradio_temp_dir()
+    app_config = load_app_config(args.app_config)
+    speech_generator = load_generator(args)
+    require_model(speech_generator, multilingual=True)
+    require_fast_backend(speech_generator)
+    languages = speech_generator.languages
+    config = speech_generator.config
+    print(f"Languages: {len(languages)} ({' '.join(languages)})")
+    print(f"Backend: {describe_backend(speech_generator)}")
+    prompt_cache = open_prompt_cache(args, config)
 
-    demo_app(
+    voices = load_voices(args, languages)
+    default_texts = load_default_texts(find_file(args.default_texts), languages)
+    enhancement = prompt_enhancement_available(speech_generator)
+    language_detector = LanguageDetector(
+        model_languages=speech_generator.languages,
+        logger=speech_generator.logger,
+    )
+    language_detector.load()  # now, so the first "Auto" does not wait for it
+    if "ru" in languages:
+        # RUAccent takes seconds to load: now rather than in the first Russian request
+        speech_generator.ctx.frontends.russian_stress("Привет", ["Привет"])
+
+    controls = DemoControls(app_config)
+    synthesize_fn = build_synthesize_fn(
         config,
         app_config,
-        demo_examples,
-        synthesize_fn,
-        speaking_rate_state,
-        generation_control,
+        speech_generator,
+        controls,
+        prompt_cache=prompt_cache,
+        voices=voices,
+        language_detector=language_detector,
+        prompt_enhancement_available=enhancement,
     )
+    return demo_app(
+        config,
+        app_config,
+        synthesize_fn,
+        controls,
+        languages=language_choices(languages),
+        default_language=resolve_language(None, languages),
+        voices=voices,
+        default_texts=default_texts,
+        prompt_enhancement_available=enhancement,
+        auto_language=True,
+    )
+
+
+def main():
+    args = parse_args()
+    if args.build_prompt_cache:
+        build_prompt_cache(args)
+        return
+    demo = build_demo(args)
+    demo.queue(default_concurrency_limit=1).launch()
 
 
 if __name__ == "__main__":

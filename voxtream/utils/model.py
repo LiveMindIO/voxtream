@@ -1,10 +1,72 @@
+import contextlib
+import io
+import logging
+
 import torch
 import torch.nn as nn
-import torchtune
-from torchtune.models import llama3_2
+from safetensors import safe_open
+from safetensors.torch import load_file, save_file
 
 from voxtream.config import SpeechGeneratorConfig
 from voxtream.utils.sampling import sample_top_k, sample_top_p
+
+# torchtune imports torchao, which prints "import error: No module named 'triton'"
+# where triton is missing (macOS, CPU-only installs), and through it
+# torch.distributed, whose elastic module warns that redirects are not supported on
+# macOS and Windows. Neither concerns inference.
+logging.getLogger("torch.distributed.elastic.multiprocessing.redirects").setLevel(
+    logging.ERROR
+)
+with contextlib.redirect_stdout(io.StringIO()):
+    import torchtune
+    from torchtune.models import llama3_2
+
+
+def load_model_weights(path: str) -> dict[str, torch.Tensor]:
+    """Load model weights from a safetensors file or a Lightning checkpoint."""
+    if str(path).endswith(".safetensors"):
+        return load_file(path)
+
+    weights = torch.load(path, map_location="cpu")
+    state_dict = {}
+    # Remove torch lightning 'model.' prefix
+    for k, v in weights["state_dict"].items():
+        k = k.replace("model.", "")
+        state_dict[k] = v
+    return state_dict
+
+
+MOG_INPUT_PROJ_PREFIX = "mog_input_proj."
+MOG_INPUT_CODEBOOKS_KEY = "mog_input_codebooks"
+
+
+def save_mog_input_proj(
+    state_dict: dict[str, torch.Tensor], num_codebooks: int, path: str
+) -> None:
+    """
+    Write the latent input projection of a model to a safetensors file of its own:
+    its tensors, under their names in the model, and the codebooks it was trained for
+    (`ModelConfig.mog_input_codebooks`) in the metadata. A model whose other weights
+    are those of a release is then that release and this file.
+    """
+    weights = {
+        k: v.contiguous()
+        for k, v in state_dict.items()
+        if k.startswith(MOG_INPUT_PROJ_PREFIX)
+    }
+    if not weights:
+        raise ValueError("the weights hold no latent input projection")
+    metadata = {"format": "pt", MOG_INPUT_CODEBOOKS_KEY: str(num_codebooks)}
+    save_file(weights, str(path), metadata=metadata)
+
+
+def load_mog_input_proj(path: str) -> tuple[int, dict[str, torch.Tensor]]:
+    """The codebooks and the tensors of a file of `save_mog_input_proj`."""
+    with safe_open(str(path), framework="pt") as f:
+        metadata = f.metadata() or {}
+    if MOG_INPUT_CODEBOOKS_KEY not in metadata:
+        raise ValueError(f"{path} does not name its {MOG_INPUT_CODEBOOKS_KEY}")
+    return int(metadata[MOG_INPUT_CODEBOOKS_KEY]), load_file(str(path))
 
 
 def get_llama3_2(
@@ -27,19 +89,25 @@ def get_llama3_2(
     )
 
 
+# factories, not instances: `prepare_transformer` swaps a model's embedding and output
+# layers for Identity, so a shared instance can only ever be built into one Model
 MODEL_POOL = {
-    "phone_former": get_llama3_2(
+    "phone_former": lambda: get_llama3_2(
         num_layers=6, num_heads=8, num_kv_heads=2, embed_dim=1024, intermediate_dim=4096
     ),
-    "temp_former": get_llama3_2(
+    "temp_former": lambda: get_llama3_2(
         num_layers=12,
         num_heads=16,
         num_kv_heads=4,
         embed_dim=1024,
         intermediate_dim=4096,
     ),
-    "dep_former_csm": get_llama3_2(
+    "dep_former_csm": lambda: get_llama3_2(
         num_layers=4, num_heads=8, num_kv_heads=2, embed_dim=1024, intermediate_dim=8192
+    ),
+    # half the depth of the pre-trained `dep_former_csm` at half the MLP width
+    "dep_former": lambda: get_llama3_2(
+        num_layers=2, num_heads=8, num_kv_heads=2, embed_dim=1024, intermediate_dim=4096
     ),
 }
 
@@ -56,6 +124,16 @@ def sample_acoustic_token(
     temperature: float,
     cfg_ac_gamma: float = None,
 ) -> torch.Tensor:
+    """
+    Acoustic token from its logits: the most likely token (greedy decoding).
+
+    Args:
+        logits: (batch_size, vocab_size), the conditional and the unconditional row
+            with `cfg_ac_gamma`
+
+    Returns:
+        (batch_size', 1) tokens, batch_size' is 1 with CFG
+    """
     # CFG
     if cfg_ac_gamma is not None:
         assert logits.size(0) == 2, "CFG requires batch size of 2 (cond + uncond)"
@@ -91,18 +169,22 @@ def sample_semantic_token(
         joint_logits_2d_cfg = joint_logits_2d
 
     spk_rate_logits = torch.logsumexp(joint_logits_2d, dim=-1)
-    spk_rate_probs = torch.nn.functional.softmax(
-        spk_rate_logits / config.temperature, dim=-1
-    )
-
-    # exp(beta * (ln(P_target) - ln(P_accumulated))) * P_current
     if target_spk_rate_cnt is not None:
-        target_spk_rate_dist = target_spk_rate_cnt / target_spk_rate_cnt.sum()
-        cur_spk_rate_dist = cur_spk_rate_cnt / cur_spk_rate_cnt.sum()
-        distance = torch.log10(target_spk_rate_dist) - torch.log10(cur_spk_rate_dist)
-        spk_rate_shift = torch.exp(spk_rate_weight * distance)
-        spk_rate_probs = spk_rate_probs * spk_rate_shift.unsqueeze(0)
-        spk_rate_probs = spk_rate_probs / spk_rate_probs.sum(dim=-1, keepdim=True)
+        target_spk_rate_dist = torch.log(
+            target_spk_rate_cnt / target_spk_rate_cnt.sum()
+        )
+        cur_spk_rate_dist = torch.log(cur_spk_rate_cnt / cur_spk_rate_cnt.sum())
+        spk_rate_guided = (
+            spk_rate_logits
+            + spk_rate_weight * target_spk_rate_dist
+            - spk_rate_weight * cur_spk_rate_dist
+        )
+    else:
+        spk_rate_guided = spk_rate_logits
+
+    spk_rate_probs = torch.nn.functional.softmax(
+        spk_rate_guided / config.temperature, dim=-1
+    )
 
     spk_rate_token = sample_top_p(spk_rate_probs, config.top_p)
     if cur_spk_rate_cnt is not None:
@@ -165,6 +247,43 @@ def get_mask(mask: torch.Tensor, input_pos: torch.Tensor) -> torch.Tensor:
     return r
 
 
+def sink_mask(
+    seq_len: int,
+    window_size: int,
+    prompt_lens: torch.Tensor,
+    min_recent_window: int = 1,
+) -> torch.Tensor:
+    """
+    Causal mask that keeps the acoustic prompt attendable however far generation runs.
+
+    This is the attention the generator actually has: `SinkAttention` rebuilds the cache
+    out of the prompt frames and the most recent `window_size` ones, so a query past the
+    window sees the prompt and its own recent past, nothing in between. Training the same
+    shape is what makes a crop longer than the window behave like generation past a cache
+    reset, instead of silently losing the prompt the speaker identity comes from.
+
+    The prompt is part of the budget, not on top of it: the cache holds `window_size`
+    frames in all, so the recent window is what the prompt leaves over. Keeping the full
+    window as well would train on more context than generation ever has.
+
+    Args:
+        seq_len: length of the temporal transformer input
+        window_size: total frames the cache holds, prompt included
+        prompt_lens: (batch_size,) prompt frames at the head of every sample
+        min_recent_window: floor on the recent window, as in `SinkAttentionConfig`
+
+    Returns:
+        (batch_size, seq_len, seq_len) boolean mask
+    """
+    pos = torch.arange(seq_len, device=prompt_lens.device)
+    query, key = pos.view(1, -1, 1), pos.view(1, 1, -1)
+    # the BOS frame is prefilled with the prompt, so the prompt owns keys 0..prompt_len
+    prompt_keys = prompt_lens.view(-1, 1, 1) + 1
+    window = torch.clamp(window_size - prompt_keys, min=min_recent_window)
+    start = torch.maximum(query - (window - 1), prompt_keys)
+    return (key <= query) & ((key < prompt_keys) | (key >= start))
+
+
 def index_causal_mask(mask: torch.Tensor, input_pos: torch.Tensor):
     """
     Args:
@@ -182,10 +301,17 @@ def remove_punctuation(
     data: torch.Tensor, indices_to_remove: torch.Tensor
 ) -> torch.Tensor:
     """
-    data:  [B, S, D]
-    indices_to_remove: [B, R] padded with -1; may include invalids or duplicates.
-    Returns: [B, S, D], where requested indices are removed (per batch) and
-            the tail is padded with data[:, -1, :].
+    Remove the rows of the punctuation tokens of a flat phoneme vocabulary from the
+    output of the phoneme transformer.
+
+    Args:
+        data: (batch_size, seq_len, dim)
+        indices_to_remove: (batch_size, num_rows) padded with -1; may include invalid
+            indices or duplicates
+
+    Returns:
+        (batch_size, seq_len, dim), the requested rows removed (per batch) and the tail
+        padded with the last row
     """
     B, S, D = data.shape
     device = data.device
@@ -204,8 +330,8 @@ def remove_punctuation(
     pos = pos.clamp_min(0)  # avoid negatives where masked
 
     # 3) Scatter kept rows into compacted positions
-    #    We’ll scatter-add the source masked by keep_mask to avoid overwriting problems.
-    out = data.new_zeros(B, S, D)  # zeros for now
+    #    We scatter-add the source masked by keep_mask to avoid overwriting problems.
+    out = data.new_zeros(B, S, D)  # filled by the scatter below
     src = data * keep_mask.unsqueeze(-1)  # zero out removed rows
     out.scatter_add_(
         dim=1, index=pos.unsqueeze(-1).expand(-1, -1, D), src=src

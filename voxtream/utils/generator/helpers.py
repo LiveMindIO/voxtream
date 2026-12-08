@@ -4,11 +4,15 @@ import random
 import time
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Dict, Generator
+from typing import Dict, Generator, List, Optional, Sequence, Tuple
 
 import nltk
 import numpy as np
 import torch
+
+from voxtream.resources import find_file
+
+MAX_CPU_THREADS = 8
 
 DTYPE_MAP = {
     "cpu": torch.float32,
@@ -24,34 +28,46 @@ def set_seed(seed: int = 42):
 
 
 def text_generator(
-    text: str, window_size: int = 1, delay_ms: int = None
-) -> Generator[str | None, None, None]:
-    words = text.split()
+    text: str | Sequence[Tuple[Optional[str], str]],
+    window_size: int = 1,
+    delay_ms: int = None,
+) -> Generator[str | Tuple[str, str] | None, None, None]:
+    """
+    A text as a stream of chunks of `window_size` words, one every `delay_ms` (None
+    while the next one is not due). A text in pieces of their languages
+    (`text_pieces`) gives every chunk as a piece: `(language, words)`, the words of one
+    piece.
+    """
     assert window_size >= 1, "window_size must be at least 1"
+    pieces = [(None, text)] if isinstance(text, str) else text
+    chunks: List[str | Tuple[str, str]] = []
+    for language, piece in pieces:
+        words = piece.split()
+        for i in range(0, len(words), window_size):
+            chunk = " ".join(words[i : i + window_size])
+            chunks.append(chunk if language is None else (language, chunk))
 
     if delay_ms is None or delay_ms <= 0:
-        for i in range(0, len(words), window_size):
-            window_words = words[i : i + window_size]
-            yield " ".join(window_words)
+        yield from chunks
         return
 
     delay_ns = delay_ms * 1_000_000
     next_ready_ns = time.monotonic_ns()
     i = 0
-    total = len(words)
-    while i < total:
+    while i < len(chunks):
         now_ns = time.monotonic_ns()
         if i > 0 and now_ns < next_ready_ns:
             yield None
             continue
-        window_words = words[i : i + window_size]
-        i += window_size
-        yield " ".join(window_words)
+        yield chunks[i]
+        i += 1
         next_ready_ns = now_ns + delay_ns
 
 
 def existing_file(path_str: str) -> Path:
-    path = Path(path_str)
+    """A path of the command line: as given, else the file of the repository it names
+    (`voxtream.resources`), so the defaults work outside a checkout too."""
+    path = find_file(path_str)
     if not path.exists():
         raise argparse.ArgumentTypeError(f"File not found: {path}")
     return path
@@ -74,7 +90,8 @@ def configure_cpu_threads(
     torch_threads: int | None = None,
     inter_op_threads: int | None = None,
 ) -> tuple[int, int]:
-    cpu_threads = torch_threads or (os.cpu_count() or 1)
+    # More threads only add synchronisation overhead to the small per-frame ops
+    cpu_threads = torch_threads or min(os.cpu_count() or 1, MAX_CPU_THREADS)
     if cpu_threads <= 0:
         raise ValueError("torch_threads must be a positive integer")
 
@@ -84,7 +101,12 @@ def configure_cpu_threads(
         raise ValueError("inter_op_threads must be a positive integer")
 
     torch.set_num_threads(cpu_threads)
-    torch.set_num_interop_threads(inter_op_threads)
+    try:
+        torch.set_num_interop_threads(inter_op_threads)
+    except RuntimeError:
+        # the inter-op pool is sized once per process, before any parallel work:
+        # a second generator in the same process keeps the first one's setting
+        inter_op_threads = torch.get_num_interop_threads()
     os.environ["OMP_NUM_THREADS"] = str(cpu_threads)
     os.environ["MKL_NUM_THREADS"] = str(cpu_threads)
     os.environ["OPENBLAS_NUM_THREADS"] = str(cpu_threads)

@@ -4,6 +4,8 @@ A tiny WebSocket TTS server for VoXtream.
 
 Protocol (very simple):
 
+Start it with `voxtream-server [--config configs/generator.json] [--port 7860]`.
+
 Client connects to ws://HOST:PORT/voxtream and first sends a JSON text frame:
 
 {
@@ -16,7 +18,8 @@ Client connects to ws://HOST:PORT/voxtream and first sends a JSON text frame:
   // Or stream text afterwards using {"event":"text","chunk":"..."} messages.
   // Optional knobs:
   "sample_rate": null,      // if null, use config.mimi_sr
-  "full_stream": true       // when true, we'll treat following "text" events as streaming input
+  "full_stream": true,      // when true, we'll treat following "text" events as streaming input
+  "language": "de"          // language of the text, for a multilingual model; English if absent
 }
 
 Then, if full_stream=true and no "text" field was provided in init:
@@ -34,6 +37,7 @@ Server responses:
   {"type":"eos"}
 """
 
+import argparse
 import asyncio
 import base64
 import json
@@ -50,7 +54,12 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 
 from voxtream.generator import SpeechGenerator, SpeechGeneratorConfig  # type: ignore
-from voxtream.utils.generator import set_seed  # type: ignore
+from voxtream.resources import find_file
+from voxtream.utils.generator import existing_file, set_seed  # type: ignore
+from voxtream.utils.generator.text import resolve_language
+
+DEFAULT_CONFIG = "configs/generator.json"
+DEFAULT_SPK_RATE_CONFIG = "configs/speaking_rate.json"
 
 # ---------- Helpers ----------
 
@@ -71,7 +80,7 @@ def _ensure_prompt_audio_file(
     If base64 is provided, writes a temp file with the decoded bytes (wav/ogg input supported by voxtream).
     """
     if prompt_audio_path:
-        return Path(prompt_audio_path)
+        return find_file(prompt_audio_path)
     if not prompt_audio_b64:
         raise ValueError(
             "Either 'prompt_audio_path' or 'prompt_audio_b64' must be provided."
@@ -101,11 +110,10 @@ def get_generator_from_state(
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     set_seed()
-    config_path = "configs/generator.json"
-    with open(config_path) as f:
+    with open(find_file(getattr(app.state, "config_path", DEFAULT_CONFIG))) as f:
         config = SpeechGeneratorConfig(**json.load(f))
-    spk_rate_config_path = "configs/speaking_rate.json"
-    with open(spk_rate_config_path) as f:
+    spk_rate_path = getattr(app.state, "spk_rate_config_path", DEFAULT_SPK_RATE_CONFIG)
+    with open(find_file(spk_rate_path)) as f:
         spk_rate_config = json.load(f)
 
     app.state.config = config
@@ -202,6 +210,13 @@ async def synthesis(ws: WebSocket):
         prompt_audio_b64: Optional[str] = init.get("prompt_audio_b64")
         text_initial: Optional[str] = init.get("text")
         full_stream: bool = bool(init.get("full_stream", False))
+        language: Optional[str] = init.get("language")
+        try:
+            resolve_language(language, speech_generator.languages)
+        except ValueError as e:
+            await ws.send_text(json.dumps({"type": "error", "message": str(e)}))
+            await ws.close()
+            return
 
         # Optional: override sample rate (if you down/up-sample on client); we always generate at config.mimi_sr.
         sample_rate = config.mimi_sr
@@ -214,18 +229,6 @@ async def synthesis(ws: WebSocket):
             )
             await ws.close()
             return
-
-        # Tell client what to expect (mono, float32, PCM)
-        await ws.send_text(
-            json.dumps(
-                {
-                    "type": "config",
-                    "sample_rate": sample_rate,
-                    "dtype": "float32",
-                    "channels": 1,
-                }
-            )
-        )
 
         # --- 2) Prepare text source (string OR generator) ---
         # If full_stream, we build an iterator fed by subsequent websocket messages.
@@ -281,6 +284,7 @@ async def synthesis(ws: WebSocket):
             return speech_generator.generate_stream(
                 prompt_audio_path=prompt_path,
                 text=text_source,
+                language=language,
             )
 
         def _worker():
@@ -304,12 +308,12 @@ async def synthesis(ws: WebSocket):
 
         threading.Thread(target=_worker, daemon=True).start()
 
-        # Tell client config before streaming
+        # Tell client what to expect (mono, float32, PCM)
         await ws.send_text(
             json.dumps(
                 {
                     "type": "config",
-                    "sample_rate": config.mimi_sr,
+                    "sample_rate": sample_rate,
                     "dtype": "float32",
                     "channels": 1,
                 }
@@ -356,7 +360,27 @@ async def synthesis(ws: WebSocket):
 
 
 def main():
-    uvicorn.run(app, host="0.0.0.0", port=7860, reload=False)
+    parser = argparse.ArgumentParser(description="VoXtream WebSocket TTS server")
+    parser.add_argument(
+        "-c",
+        "--config",
+        type=existing_file,
+        default=DEFAULT_CONFIG,
+        help="Path to the generator config file",
+    )
+    parser.add_argument(
+        "--spk-rate-config",
+        type=existing_file,
+        default=DEFAULT_SPK_RATE_CONFIG,
+        help="Path to the speaking rate config file",
+    )
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=7860)
+    args = parser.parse_args()
+
+    app.state.config_path = args.config
+    app.state.spk_rate_config_path = args.spk_rate_config
+    uvicorn.run(app, host=args.host, port=args.port, reload=False)
 
 
 if __name__ == "__main__":

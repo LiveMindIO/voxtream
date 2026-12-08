@@ -1,7 +1,8 @@
 from pathlib import Path
-from typing import Tuple
+from typing import Callable, Tuple
 
 import numpy as np
+import soundfile as sf
 import torch
 import torchaudio
 from moshi.models import MimiModel
@@ -9,7 +10,43 @@ from silero_vad import get_speech_timestamps
 from torchaudio.transforms import Resample
 
 from voxtream.config import SpeechGeneratorConfig
+from voxtream.resources import find_file
+from voxtream.utils.dataset.audio import normalize_loudness
 from voxtream.utils.generator.helpers import autocast_ctx
+
+
+def normalize_prompt_loudness(
+    waveform: torch.Tensor,
+    sample_rate: int,
+    target_lufs: float,
+    logger=None,
+) -> torch.Tensor:
+    """
+    Normalize the acoustic prompt to a fixed integrated loudness (ITU-R BS.1770).
+
+    The same target the store was built with, so the prompt arrives at the level the
+    model was trained to continue from.
+    """
+    signal = waveform.squeeze(0).to(dtype=torch.float32).cpu().numpy()
+    signal = normalize_loudness(signal, sample_rate, target_lufs)
+    if signal is None:
+        if logger:
+            logger.warning(
+                "Prompt audio is shorter than the loudness block size or too quiet to "
+                "measure; skipping loudness normalization."
+            )
+        return waveform
+
+    peak = float(np.max(np.abs(signal)))
+    if peak > 1.0:
+        if logger:
+            logger.debug(
+                f"Loudness-normalized prompt peaks at {peak:.2f}; "
+                f"rescaling to avoid clipping."
+            )
+        signal /= peak
+
+    return torch.from_numpy(signal).unsqueeze(0).to(dtype=waveform.dtype)
 
 
 def encode_audio_prompt(
@@ -113,20 +150,35 @@ def extract_speech_frames(
     return waveform_vad, waveform_vad_16k
 
 
-def prepare_prompt(
+# the steps of a prompt's preparation, reported to `on_stage` as they start
+STAGE_MIMI = "mimi"
+STAGE_SPEAKER = "speaker"
+
+
+def encode_prompt_audio(
     prompt_audio_path: Path,
     config: SpeechGeneratorConfig,
     logger,
     device: str,
     dtype: torch.dtype,
-    batch_size: int,
     mimi_prompt: MimiModel,
     spk_enc: torch.nn.Module,
     sidon_se,
     vad: torch.nn.Module,
     enhance_prompt: bool = None,
     apply_vad: bool = None,
-) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    normalize_loudness: bool = None,
+    on_stage: Callable[[str], None] = None,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """
+    What the prompt audio encodes to: its Mimi codes, (1, num_codebooks, frames), and
+    its unit-norm speaker embedding, (1, dim). On a CPU this is nearly the whole cost
+    of a prompt, so it is what a cache of prompts holds (`build_prompt_inputs` derives
+    the model inputs from it). With `config.cache_prompt` the result is read from,
+    else written to, `<stem>.prompt.npy` next to the audio.
+    """
+    # a prompt of the repository ("assets/audio/english_male.flac") outside a checkout
+    prompt_audio_path = find_file(prompt_audio_path)
     prompt_path = prompt_audio_path.parent / f"{prompt_audio_path.stem}.prompt.npy"
     if config.cache_prompt and prompt_path.exists():
         prompt_data = np.load(prompt_path, allow_pickle=True).item()
@@ -135,12 +187,21 @@ def prepare_prompt(
             device, dtype=dtype
         )
     else:
-        waveform, orig_sr = torchaudio.load(str(prompt_audio_path))
+        data, orig_sr = sf.read(str(prompt_audio_path), dtype="float32", always_2d=True)
+        waveform = torch.from_numpy(np.ascontiguousarray(data.T))
         if waveform.shape[0] != 1:
             logger.warning(
                 f"Prompt audio has {waveform.shape[0]} channels; converting to mono by averaging."
             )
             waveform = waveform.mean(dim=0, keepdim=True)
+
+        if normalize_loudness:
+            waveform = normalize_prompt_loudness(
+                waveform,
+                sample_rate=orig_sr,
+                target_lufs=config.prompt_loudness_lufs,
+                logger=logger,
+            )
 
         waveform_16k = None
         if apply_vad:
@@ -175,6 +236,8 @@ def prepare_prompt(
                 )
             waveform_mimi, sample_rate = sidon_se(waveform_16k, config.spk_enc_sr)
 
+        if on_stage:
+            on_stage(STAGE_MIMI)
         audio_tokens = encode_audio_prompt(
             waveform_mimi,
             sample_rate,
@@ -189,6 +252,8 @@ def prepare_prompt(
             spk_sr = orig_sr
         else:
             spk_sr = config.spk_enc_sr
+        if on_stage:
+            on_stage(STAGE_SPEAKER)
         spk_embedding = extract_speaker_template(
             waveform_16k,
             spk_sr,
@@ -209,6 +274,22 @@ def prepare_prompt(
                 },
             )
 
+    return audio_tokens, spk_embedding
+
+
+def build_prompt_inputs(
+    audio_tokens: torch.Tensor,
+    spk_embedding: torch.Tensor,
+    config: SpeechGeneratorConfig,
+    device: str,
+    batch_size: int,
+    vocab,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """
+    The model inputs of an encoded prompt (`encode_prompt_audio`): the codes delayed
+    behind a pad frame, the masked text of the prompt with the rows each of its frames
+    reads and, with CFG on, the unconditional copy of each alongside.
+    """
     audio_tokens = delay_audio_tokens(
         audio_tokens=audio_tokens,
         audio_pad_token=config.audio_pad_token,
@@ -216,31 +297,20 @@ def prepare_prompt(
         device=device,
     )
 
-    prompt_phone_tokens = np.full(
-        (audio_tokens.shape[2] - 1,),
-        fill_value=config.unk_token,
-        dtype=np.int64,
-    )
-    prompt_phone_tokens[-1] = config.eop_token
+    # the text of the prompt is masked, one row per prompt frame
+    prompt_phone_tokens = vocab.prompt_tokens(audio_tokens.shape[2])
 
     phone_emb_indices = np.repeat(
         np.expand_dims(np.arange(audio_tokens.shape[2]), axis=1),
         config.num_phones_per_frame,
         axis=1,
     )
-    punct_del_indices = np.array([])
 
     prompt_phone_tokens = torch.from_numpy(
-        np.expand_dims(
-            np.concatenate([[config.bos_token], prompt_phone_tokens]), axis=0
-        ),
+        np.expand_dims(prompt_phone_tokens, axis=0)
     ).to(dtype=torch.int64, device=device)
 
     phone_emb_indices = torch.from_numpy(np.expand_dims(phone_emb_indices, axis=0)).to(
-        dtype=torch.int64, device=device
-    )
-
-    punct_del_indices = torch.from_numpy(np.expand_dims(punct_del_indices, axis=0)).to(
         dtype=torch.int64, device=device
     )
 
@@ -253,14 +323,61 @@ def prepare_prompt(
             [spk_embedding, torch.zeros_like(spk_embedding)], dim=0
         )
 
-        prompt_phone_tokens = prompt_phone_tokens.repeat(batch_size, 1)
+        prompt_phone_tokens = prompt_phone_tokens.repeat(
+            batch_size, *[1] * (prompt_phone_tokens.dim() - 1)
+        )
         phone_emb_indices = phone_emb_indices.repeat(batch_size, 1, 1)
-        punct_del_indices = punct_del_indices.repeat(batch_size, 1)
 
     return (
         audio_tokens,
         spk_embedding,
         prompt_phone_tokens,
         phone_emb_indices,
-        punct_del_indices,
+    )
+
+
+def prepare_prompt(
+    prompt_audio_path: Path,
+    config: SpeechGeneratorConfig,
+    logger,
+    device: str,
+    dtype: torch.dtype,
+    batch_size: int,
+    vocab,
+    mimi_prompt: MimiModel,
+    spk_enc: torch.nn.Module,
+    sidon_se,
+    vad: torch.nn.Module,
+    enhance_prompt: bool = None,
+    apply_vad: bool = None,
+    normalize_loudness: bool = None,
+    prompt_encoding: Tuple[torch.Tensor, torch.Tensor] = None,
+    on_stage: Callable[[str], None] = None,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """The model inputs of a prompt audio: `encode_prompt_audio`, unless
+    `prompt_encoding` brings its result, then `build_prompt_inputs`."""
+    if prompt_encoding is None:
+        prompt_encoding = encode_prompt_audio(
+            prompt_audio_path=prompt_audio_path,
+            config=config,
+            logger=logger,
+            device=device,
+            dtype=dtype,
+            mimi_prompt=mimi_prompt,
+            spk_enc=spk_enc,
+            sidon_se=sidon_se,
+            vad=vad,
+            enhance_prompt=enhance_prompt,
+            apply_vad=apply_vad,
+            normalize_loudness=normalize_loudness,
+            on_stage=on_stage,
+        )
+    audio_tokens, spk_embedding = prompt_encoding
+    return build_prompt_inputs(
+        torch.as_tensor(audio_tokens).to(device, dtype=torch.int64),
+        torch.as_tensor(spk_embedding).to(device, dtype=dtype),
+        config=config,
+        device=device,
+        batch_size=batch_size,
+        vocab=vocab,
     )

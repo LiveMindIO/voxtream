@@ -4,13 +4,12 @@ import re
 import regex
 
 from voxtream.utils.text.number_norm import normalize_numbers
-from voxtream.utils.text.time_norm import expand_time_english
+from voxtream.utils.text.time_norm import AM_PM, expand_time_english
 
 # Regular expression matching whitespace:
 _whitespace_re = re.compile(r"\s+")
 
-# List of (regular expression, replacement) pairs for abbreviations in english:
-
+# (abbreviation, expansion) pairs; a trailing dot is optional
 pairs = [
     ("mrs", "misess"),
     ("mr", "mister"),
@@ -37,7 +36,7 @@ pairs = [
     ("ms", "milliseconds"),
 ]
 
-abbreviations_en = [
+_abbreviations = [
     (
         re.compile(r"\b" + re.escape(key.rstrip(".")) + r"\.?(?=\W|$)", re.IGNORECASE),
         replacement,
@@ -45,60 +44,128 @@ abbreviations_en = [
     for key, replacement in pairs
 ]
 
-# Symbols to REPLACE (with specific substitutes)
-punct_replacements = {
-    # comma-like
-    "...": ", ",
-    "…": ", ",
-    ":": ",",
-    " - ": ", ",
-    ";": ", ",
-    " ,": ",",
-    "、": ",",
-    "，": ",",
-    # full stop-like
-    "..": ". ",
-    " .": ".",
-    "？": "?",
-    "！": "!",
-    "。": ".",
-    # dashes to space
-    "—": " ",
-    "-": " ",
-    "ー": " ",
-    "一": " ",
-    "–": " ",
-    "‘": "'",
-    "’": "'",
-}
+# Target punctuation alphabet (by training-data frequency): . , ? ! ' -
+# Everything else is folded onto it, expanded, or stripped.
 
-# Symbols to REMOVE entirely
-punct_removal = ["“", "”", "«", "»", '"', "#", "*", "_", "{", "}", "¡", "¿", "|", "~"]
-# TODO: keep dashes -> hyphen, replace underscores with space, keep quotation marks
+# Single-character folds: applied in one pass via str.translate, so they are
+# order-independent.
+_char_map = str.maketrans(
+    {
+        # CJK / fullwidth / Arabic sentence punctuation -> ASCII
+        "。": ".",
+        "？": "?",
+        "！": "!",
+        "、": ",",
+        "，": ",",
+        "،": ",",
+        "：": ":",
+        "；": ";",
+        # ellipsis characters -> ASCII dots (unified with the dot-run rule)
+        "…": "...",
+        "‥": "..",
+        # apostrophe lookalikes -> ASCII
+        "‘": "'",
+        "’": "'",
+        "‚": "'",
+        "‛": "'",
+        # dash variants fold to the canonical hyphen-minus; the dash itself is
+        # a kept token. "一" (U+4E00) is the CJK word "one", NOT a dash.
+        "—": "-",
+        "–": "-",
+        "―": "-",
+        "‒": "-",
+        "‑": "-",
+        "−": "-",
+        "־": "-",
+        # primes (feet/inches vs arc-minutes/seconds is ambiguous, so don't
+        # expand; a space keeps 5′10″ from collapsing into "510")
+        "′": " ",
+        "″": " ",
+        # backslash is a separator, like underscore
+        "\\": " ",
+        # katakana prolonged sound mark: silent in an English normalizer
+        "ー": None,
+        # underscore is a word separator (snake_case -> snake case)
+        "_": " ",
+    }
+)
 
-# Build a single regex for replacements
-replace_pattern = re.compile("|".join(map(re.escape, punct_replacements.keys())))
-remove_pattern = re.compile("[" + re.escape("".join(punct_removal)) + "]")
+# Symbols removed entirely (silent in speech), in a single pass.
+_remove_re = re.compile(r'["“”„«»《》⟨⟩()\[\]{}<>*#•†‡‖§·・`¡¿|~]')
+
+# A clock time, "4" or "3:30"
+_CLOCK = r"\d{1,2}(?::\d{2})?"
+
+# Contextual rules, applied as ordered, documented regex passes.
+_punct_rules = [
+    # Any run of 2+ dots is a pause: "Wait ..." / "So.....yeah" -> ", "
+    (re.compile(r"\.{2,}"), ", "),
+    # Colon -> comma, EXCEPT between digits: "3:30" must survive for
+    # expand_time_english (leftovers are swept after time expansion).
+    (re.compile(r"(?<!\d):(?!\d)"), ","),
+    # Semicolon is a pause
+    (re.compile(r";"), ","),
+    # A run of dashes is always a pause: "a--b" -> "a - b"
+    (re.compile(r"\s*-{2,}\s*"), " - "),
+    # A dash in a time range is "to": "3-4pm" / "9am - 5pm" / "3:30-4:00"
+    (
+        re.compile(
+            rf"(?<![\d:])({_CLOCK}(?:\s*{AM_PM}\.?)?)\s*-\s*(?={_CLOCK}\s*{AM_PM})"
+        ),
+        r"\1 to ",
+    ),
+    (
+        re.compile(r"(?<![\d:])(\d{1,2}:\d{2})\s*-\s*(?=\d{1,2}:\d{2}(?!\d))"),
+        r"\1 to ",
+    ),
+    # A dash right before a stop is dropped, so the stop survives: "Wait -."
+    (re.compile(r"\s*-\s*(?=[.!?](?!\d))"), ""),
+]
+
+# Text edges, applied only to a whole text (see english_normalizer): a closing
+# dash is dropped before the pause rules, an opening pause after them.
+_closing_dash_re = re.compile(r"\s*-+\s*$")
+_opening_pause_re = re.compile(r"^\s*,\s*")
+
+_pause_rules = [
+    # A dash not joining word characters is a pause, read as a comma (the model
+    # has no dash token); converted here so the rules below tidy it. Intra-word
+    # hyphens ("well-known", "3-4") and the sign of a number ("-4", but not a
+    # time like "-4am" / "-3:30") are kept.
+    (
+        re.compile(
+            r"(?<!\w)-(?!\.?\d)|(?<!\w)-(?=\d{1,2}(?::\d|\s*[aApP]\.?[mM](?!\w)))|-(?!\w|\.\d)"
+        ),
+        ", ",
+    ),
+    # Collapse repeated terminals: "!!!" -> "!", "?!" -> "?"
+    (re.compile(r"([!?])[!?]+"), r"\1"),
+    # No whitespace before pause/stop punctuation (a decimal point isn't one:
+    # "costs .5")
+    (re.compile(r"\s+([,!?]|\.(?!\d))"), r"\1"),
+    # Dedupe stacked pause punctuation, even across spaces: first mark wins
+    # ("Hello. , Hi" -> "Hello. Hi")
+    (re.compile(r"([.,!?])(?:\s*(?:,|\.(?!\d)))+"), r"\1"),
+]
 
 
-def clean_punct(text: str) -> str:
-    # Replace mapped symbols
-    text = replace_pattern.sub(lambda m: punct_replacements[m.group(0)], text)
-    # Remove unwanted symbols
-    text = remove_pattern.sub("", text)
-
-    # Remove a comma if it follows .,!? or another comma
-    text = re.sub(r"([.,!?]),+", r"\1", text)
+def clean_punct(text: str, strip_edges: bool = True) -> str:
+    text = text.translate(_char_map)
+    text = _remove_re.sub("", text)
+    for pattern, repl in _punct_rules:
+        text = pattern.sub(repl, text)
+    if strip_edges:
+        # Text can't close with a dash: "Wait -" / "-Hello-"
+        text = _closing_dash_re.sub("", text)
+    for pattern, repl in _pause_rules:
+        text = pattern.sub(repl, text)
+    if strip_edges:
+        # Text can't open with a pause: "-4am" / "- Hello" / "...Hello"
+        text = _opening_pause_re.sub("", text)
     return text
 
 
-def expand_abbreviations(text: str, lang: str = "en") -> str:
-    if lang == "en":
-        _abbreviations = abbreviations_en
-    else:
-        raise NotImplementedError(
-            f"Abbreviation expansion not implemented for language: {lang}"
-        )
+def expand_abbreviations(text: str) -> str:
     for pattern, replacement in _abbreviations:
         text = re.sub(pattern, replacement, text)
     return text
@@ -120,11 +187,6 @@ def collapse_whitespace(text: str) -> str:
     return re.sub(_whitespace_re, " ", text).strip()
 
 
-def remove_aux_symbols(text: str) -> str:
-    text = re.sub(r"[\<\>\(\)\[\]\"]+", "", text)
-    return text
-
-
 def _normalize_internal_caps_word(match: re.Match[str]) -> str:
     """Lowercase internal capitals in a word while keeping all-uppercase words unchanged."""
     word = match.group(0)
@@ -142,12 +204,12 @@ def lower_internal_capitals(text: str) -> str:
     return re.sub(r"\b[A-Za-z][A-Za-z0-9]*\b", _normalize_internal_caps_word, text)
 
 
-def punct_norm(text: str) -> str:
+def punct_norm(text: str, strip_edges: bool = True) -> str:
     """
     Quick cleanup func for punctuation from LLMs or
     containing chars not seen often in the dataset
     """
-    text = clean_punct(text)
+    text = clean_punct(text, strip_edges=strip_edges)
 
     # Expand single letter abbreviations like "A. B. C." to "A B C"
     text = re.sub(r"(?:(?<=\s)|^)([A-Z])\.\s*", r"\1 ", text)
@@ -167,54 +229,39 @@ def punct_norm(text: str) -> str:
     return text
 
 
-def replace_symbols(text: str, lang: str = "en") -> str:
-    """Replace symbols based on the lenguage tag.
-
-    Args:
-      text:
-       Input text.
-      lang:
-        Lenguage identifier. ex: "en", "fr", "pt", "ca".
-
-    Returns:
-      The modified text
-      example:
-        input args:
-            text: "si l'avi cau, diguem-ho"
-            lang: "ca"
-        Output:
-            text: "si lavi cau, diguemho"
-    """
-    if lang == "en":
-        text = text.replace("&", " and ")
-        text = text.replace("%", " percent ")
-        text = text.replace("+", " plus ")
-        text = text.replace("=", " equals ")
-        text = text.replace("$", " dollar ")
-        text = text.replace("/", " slash ")
-        text = text.replace("@", " at ")
-    elif lang == "fr":
-        text = text.replace("&", " et ")
-    elif lang == "pt":
-        text = text.replace("&", " e ")
-    elif lang == "ca":
-        text = text.replace("&", " i ")
-        text = text.replace("'", "")
-        text = text.replace("-", " ")
+def replace_symbols(text: str) -> str:
+    """Read symbols out as English words: "&" -> "and", "%" -> "percent"."""
+    text = text.replace("&", " and ")
+    text = text.replace("%", " percent ")
+    text = text.replace("+", " plus ")
+    text = text.replace("=", " equals ")
+    text = text.replace("$", " dollar ")
+    text = text.replace("/", " slash ")
+    text = text.replace("@", " at ")
     return text
 
 
-def english_normalizer(text: str) -> str:
-    """Pipeline for English text, including number and abbreviation expansion."""
+def english_normalizer(text: str, strip_edges: bool = True) -> str:
+    """Pipeline for English text, including number and abbreviation expansion.
+
+    `strip_edges` drops a pause opening the text and a dash closing it. Pass
+    False for a chunk of a text stream, where a pause at the chunk edge is a
+    real pause between chunks ("Wait" / "-" / "what").
+    """
     text = remove_emojis(text)
-    text = punct_norm(text)
+    text = punct_norm(text, strip_edges=strip_edges)
     # text = lowercase(text)
     text = expand_time_english(text)
+
+    # Colons between digits were kept for time expansion; anything left
+    # (scores like "2:1") is a pause. The space keeps "2, 1" from being
+    # read as a comma-grouped number by normalize_numbers.
+    text = text.replace(":", ", ")
+
     text = normalize_numbers(text)
     text = expand_abbreviations(text)
     text = lower_internal_capitals(text)
     text = replace_symbols(text)
-    text = remove_aux_symbols(text)
     text = collapse_whitespace(text)
 
     return text
