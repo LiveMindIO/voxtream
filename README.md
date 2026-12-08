@@ -40,6 +40,52 @@ brew install espeak-ng
 
 ### Python package
 
+For Intel Arc, use the [XPU fork installation commands](AGENTS.md) instead
+of the PyPI package below. Use `--device xpu` for the first visible Intel GPU,
+or `--device xpu:1` for a particular GPU. Omit `--device` to use the configured
+device, or pass `--device auto` to try CUDA, then XPU, then CPU. On XPU,
+`--xpu-graphs auto` (the default unless overridden in the preset) reads the
+selected GPU's graph record-and-replay capability from Intel's Unified Runtime.
+If the capability is absent or unavailable, inference runs eagerly.
+Use `--xpu-graphs false` to disable replay or `--xpu-graphs true` to force it.
+In a preset, omit `xpu_graphs` or use `null` for automatic detection.
+
+**Benchmark an Arc B70 on stable vs. nightly PyTorch (Linux).** With working
+Intel XPU drivers, Git, `uv`, FFmpeg and eSpeak NG installed, run from this checkout:
+
+```bash
+./scripts/benchmark-arc.sh both --device-id 0 --graphs false --runs 6
+./scripts/benchmark-arc.sh both --device-id 0 --graphs true --runs 6
+```
+
+Replace `0` with the B70's process-visible PyTorch index; the launcher prints
+the selected GPU name. The first command measures eager inference, the second
+forces VoXtream graph replay. Mimi decoder graphs stay off in both runs.
+Each timed run prints an audio checksum outside the timed interval.
+Both commands install the pinned Moshi checkout automatically
+and run PyTorch `2.15.0+xpu` and `2.16.0.dev20261130+xpu` sequentially in separate
+Python 3.12 environments. The first run needs network access for packages and
+model weights. Use `stable` or `nightly` instead of `both` to run just one.
+One unmeasured warm-up precedes the timed runs. Compare the `RESULT` lines:
+lower `median_rtf` (wall time / audio duration) and `median_first_ms` are better.
+
+Set `device_configuration` on `SpeechGeneratorConfig`. For example, this JSON
+uses four threads for PyTorch and GGUF **if CPU is selected**:
+
+```json
+{"device_configuration": {"device_selection": null, "cpu_fallback": {"cpu_threads": 4}}}
+```
+
+Use `"device_selection": {"type": "cpu", "cpu_threads": 4}` to force CPU,
+or `{"type": "cuda", "device_id": 1}` to select CUDA GPU 1.
+An omitted or `null` JSON `device_id` selects the first GPU visible to PyTorch
+on that backend. In Python, pass `CUDADevice(None)` or `XPUDevice(None)`.
+Use `"device_selection": {"type": "xpu", "device_id": 1, "xpu_graphs": false}` for eager inference
+on Intel GPU 1, or set `config.device_configuration = DeviceConfiguration(XPUDevice(1, xpu_graphs=False))`
+in Python. Import both classes from `voxtream.config`. The legacy top-level
+`cpu_threads` is deprecated; its value is still used when the nested thread
+count is unset. Explicit device selections never fall back to a different backend.
+
 Python 3.10 or newer:
 
 ```bash
@@ -90,8 +136,7 @@ from voxtream.utils.generator import set_seed, text_generator
 
 set_seed()
 # a file of the working directory, else the copy of the package
-with open(find_file("configs/generator.json")) as f:
-    config = SpeechGeneratorConfig(**json.load(f))
+config = SpeechGeneratorConfig.load(find_file("configs/generator.json"))
 with open(find_file("configs/speaking_rate.json")) as f:
     spk_rate_config = json.load(f)
 

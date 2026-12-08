@@ -45,7 +45,7 @@ def test_the_command_lists_the_languages_without_loading_the_model(
 ):
     config = config_of(tmp_path, ["de", "cmn", "af"])
     path = tmp_path / "generator.json"
-    path.write_text(json.dumps(config.__dict__))
+    path.write_text(json.dumps(config.to_dict()))
 
     def no_model(*args, **kwargs):
         raise AssertionError("the model was loaded")
@@ -64,7 +64,7 @@ def test_the_command_lists_the_languages_without_loading_the_model(
 def test_an_english_model_says_so(tmp_path, monkeypatch, capsys):
     config = config_of(tmp_path)
     path = tmp_path / "generator.json"
-    path.write_text(json.dumps(config.__dict__))
+    path.write_text(json.dumps(config.to_dict()))
     monkeypatch.setattr(sys, "argv", ["voxtream", "-c", str(path), "--list-languages"])
     run.main()
     assert "speaks English alone" in capsys.readouterr().out

@@ -86,5 +86,5 @@
     "sink_tail_window_divisor": 8,
     "gguf": false,
     "gguf_dir": null,
-    "cpu_threads": null
+    "device_configuration": {"device_selection": null}
 }

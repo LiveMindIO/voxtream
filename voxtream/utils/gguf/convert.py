@@ -760,8 +760,7 @@ def main() -> None:
     args = parser.parse_args()
     torch.set_num_threads(args.threads)
 
-    with open(args.config) as f:
-        config = SpeechGeneratorConfig(**json.load(f))
+    config = SpeechGeneratorConfig.load(args.config)
 
     model, _, weight_path = build_generator_model(config)
     state_dict = load_model_weights(weight_path)

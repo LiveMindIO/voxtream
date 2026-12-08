@@ -13,10 +13,12 @@ import torch
 from voxtream.resources import find_file
 
 MAX_CPU_THREADS = 8
+AUTOCAST_DEVICE_TYPES = {"cuda", "xpu"}
 
 DTYPE_MAP = {
     "cpu": torch.float32,
     "cuda": torch.bfloat16,
+    "xpu": torch.bfloat16,
 }
 
 
@@ -81,8 +83,9 @@ def ensure_nltk_resource(resource: str):
 
 
 def autocast_ctx(device: str, dtype: torch.dtype):
-    if device == "cuda":
-        return torch.autocast(device_type=device, dtype=dtype)
+    device_type = torch.device(device).type
+    if device_type in AUTOCAST_DEVICE_TYPES:
+        return torch.autocast(device_type=device_type, dtype=dtype)
     return nullcontext()
 
 
