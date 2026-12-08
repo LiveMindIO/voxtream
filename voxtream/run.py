@@ -10,6 +10,7 @@ import numpy as np
 import soundfile as sf
 
 from voxtream.config import SpeechGeneratorConfig
+from voxtream.devices import parse_device
 from voxtream.generator import SpeechGenerator
 from voxtream.utils.generator import (
     existing_file,
@@ -32,8 +33,15 @@ def print_languages(config: SpeechGeneratorConfig) -> None:
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--xpu-device", type=int, help="Use this visible Intel GPU index")
-    parser.add_argument("--xpu-graphs", action="store_true", help="Trial XPU graph replay")
+    parser.add_argument(
+        "--device",
+        type=parse_device,
+        metavar="DEVICE",
+        help="auto (CUDA, then XPU, then CPU), cpu, cuda[:N], or xpu[:N]",
+    )
+    parser.add_argument(
+        "--xpu-graphs", action="store_true", help="Trial XPU graph replay"
+    )
     parser.add_argument(
         "-pa",
         "--prompt-audio",
@@ -111,7 +119,10 @@ def main():
 
     # the backend (`gguf`, `gguf_dir`) and the CPU threads come from the config
     speech_generator = SpeechGenerator(
-        config, spk_rate_config, xpu_device=args.xpu_device, xpu_graphs=args.xpu_graphs
+        config,
+        spk_rate_config,
+        device_selection=args.device,
+        xpu_graphs=args.xpu_graphs,
     )
 
     if args.text is None:

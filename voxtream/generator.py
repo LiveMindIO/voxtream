@@ -1,7 +1,8 @@
 import importlib.util
 import logging
 import time
-from dataclasses import dataclass
+from contextlib import nullcontext
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import Callable, Dict, Generator, Iterator, List, Tuple
@@ -10,11 +11,13 @@ import numpy as np
 import torch
 import torch._inductor.config
 from moshi.utils.compile import CUDAGraphed
+from torch.utils._contextlib import context_decorator
 
 torch.set_float32_matmul_precision("medium")
 torch._inductor.config.fx_graph_cache = True
 
 from voxtream.config import SpeechGeneratorConfig
+from voxtream.devices import CPUDevice, DeviceSelection, resolve_device
 from voxtream.utils.generator import (
     DTYPE_MAP,
     configure_cpu_threads,
@@ -100,16 +103,6 @@ def _once_per_stage(on_stage: Callable[[str], None]) -> Callable[[str], None]:
     return report
 
 
-def _xpu_graph(device_index: int, func: Callable) -> Callable:
-    replay = CUDAGraphed(func, graph_device="xpu")
-
-    def on_device(*args):
-        with torch.xpu.device(device_index):
-            return replay(*args)
-
-    return on_device
-
-
 class SpeechGenerator:
     def __init__(
         self,
@@ -117,7 +110,7 @@ class SpeechGenerator:
         spk_rate_config: Dict[str, Dict[str, list | float]] = None,
         compile: bool = False,
         *,
-        xpu_device: int | None = None,
+        device_selection: DeviceSelection | None = None,
         xpu_graphs: bool = False,
     ):
         """
@@ -126,19 +119,39 @@ class SpeechGenerator:
         `config.cpu_threads` threads; they fall back to PyTorch when llama-cpp-python is
         not installed.
         """
+        selected = resolve_device(device_selection)
+        if xpu_graphs and selected.type != "xpu":
+            raise ValueError("xpu_graphs requires an XPU device")
+        if (
+            isinstance(device_selection, CPUDevice)
+            and device_selection.num_threads is not None
+        ):
+            config = replace(config, cpu_threads=device_selection.num_threads)
+        device_scope = nullcontext
+        if selected.type != "cpu":
+            backend = torch.cuda if selected.type == "cuda" else torch.xpu
+            device_scope = partial(backend.device, selected)
+            # Graphs and codec internals use the calling thread's current device.
+            # PyTorch's decorator restores it at each stream yield, including close.
+            self.generate_stream = context_decorator(device_scope, self.generate_stream)
+            self.encode_prompt = context_decorator(device_scope, self.encode_prompt)
+        with device_scope():
+            self._initialize(config, spk_rate_config, compile, selected, xpu_graphs)
+
+    def _initialize(
+        self,
+        config: SpeechGeneratorConfig,
+        spk_rate_config: Dict[str, Dict[str, list | float]] | None,
+        compile: bool,
+        selected: torch.device,
+        xpu_graphs: bool,
+    ) -> None:
         self.config = config
         self.logger = logging.getLogger("voxtream")
         self.spk_rate_config = spk_rate_config
 
-        if xpu_device is None:
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-        else:
-            if not 0 <= xpu_device < torch.xpu.device_count():
-                raise ValueError(f"No visible XPU with index {xpu_device}")
-            device = f"xpu:{xpu_device}"
-        device_type = torch.device(device).type
-        if xpu_graphs and device_type != "xpu":
-            raise ValueError("xpu_graphs requires an explicit xpu_device")
+        device = str(selected)
+        device_type = selected.type
         gguf = config.gguf and device_type == "cpu"
         if gguf and importlib.util.find_spec("llama_cpp") is None:
             self.logger.warning(
@@ -219,7 +232,7 @@ class SpeechGenerator:
 
         if device_type == "cuda" or (device_type == "xpu" and (compile or xpu_graphs)):
             mog = self.model.config.dep_former_head == "mog"
-            graph = partial(_xpu_graph, xpu_device) if xpu_graphs else CUDAGraphed
+            graph = partial(CUDAGraphed, graph_device=device_type)
             if compile:
                 mode = "default" if device_type == "xpu" else "max-autotune"
                 self.model._temp_former = torch.compile(

@@ -41,9 +41,15 @@ brew install espeak-ng
 ### Python package
 
 For Intel Arc, use the [XPU fork installation commands](AGENTS.md) instead
-of the PyPI package below. Run `voxtream --xpu-device 0 --full-stream -t
-"Hello from Arc" -o trial.wav` for eager inference. Graph replay is opt-in
-and requires driver and device support.
+of the PyPI package below. Use `--device xpu` for the first visible Intel GPU,
+or `--device xpu:1` for a particular GPU. Omit `--device` to use the first
+available CUDA device, then XPU, then CPU. Graph replay on XPU is opt-in.
+
+In Python, pass `device_selection=XPUDevice({1, 2})` to `SpeechGenerator` to
+use the lowest visible index in that set. `CUDADevice` has the same semantics;
+`CPUDevice(num_threads=4)` overrides the config's CPU thread count for PyTorch
+and GGUF. Import these classes from `voxtream.devices`. Explicit selections
+never fall back to a different backend.
 
 Python 3.10 or newer:
 

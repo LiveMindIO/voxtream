@@ -5,6 +5,7 @@ import torch
 
 from voxtream import generator
 from voxtream.config import SpeechGeneratorConfig
+from voxtream.devices import XPUDevice
 from voxtream.resources import find_file
 
 pytestmark = pytest.mark.skipif(
@@ -14,14 +15,16 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture
 def config():
-    return SpeechGeneratorConfig(**json.loads(find_file("configs/generator.json").read_text()))
+    return SpeechGeneratorConfig(
+        **json.loads(find_file("configs/generator.json").read_text())
+    )
 
 
 @pytest.mark.parametrize("index", [-1, 2])
 def test_missing_xpu_is_rejected_before_model_loading(monkeypatch, index, config):
     monkeypatch.setattr(torch.xpu, "device_count", lambda: 2)
-    with pytest.raises(ValueError, match="No visible XPU"):
-        generator.SpeechGenerator(config, xpu_device=index)
+    with pytest.raises(ValueError):
+        generator.SpeechGenerator(config, device_selection=XPUDevice({index}))
 
 
 def test_xpu_takes_precedence_over_cuda_and_cpu_gguf(monkeypatch, config):
@@ -32,11 +35,11 @@ def test_xpu_takes_precedence_over_cuda_and_cpu_gguf(monkeypatch, config):
         pass
 
     def load(**kwargs):
-        assert kwargs["device"] == "xpu:1"
+        assert kwargs["device"] == "xpu:0"
         assert kwargs["dtype"] == torch.bfloat16
         assert kwargs["gguf"] is None
         raise ReachedModelLoader
 
     monkeypatch.setattr(generator, "load_generator_model", load)
     with pytest.raises(ReachedModelLoader):
-        generator.SpeechGenerator(config, xpu_device=1)
+        generator.SpeechGenerator(config, device_selection=XPUDevice())

@@ -19,7 +19,7 @@ uv pip check
 source .venv/bin/activate
 ```
 
-Run `voxtream --xpu-device 0 -t "Hello from Arc" -o trial.wav` to exercise the
+Run `voxtream --device xpu -t "Hello from Arc" -o trial.wav` to exercise the
 default VoXtream3 checkpoint. `--xpu-graphs` is experimental and requires a
 device and driver supporting graph capture. Leave it off for an eager baseline.
 The VoXtream2 acoustic codebook loop does not apply to the VoXtream3 MoG head.
