@@ -84,20 +84,23 @@ class DeviceConfiguration:
         return result
 
     def resolve_device(self) -> torch.device:
+        return self.resolve_selection_and_device()[1]
+
+    def resolve_selection_and_device(self) -> tuple[DeviceSelection, torch.device]:
         match self.device_selection:
             case None if torch.cuda.is_available():
-                return torch.device("cuda", 0)
+                return CUDADevice(), torch.device("cuda", 0)
             case None if torch.xpu.is_available():
-                return torch.device("xpu", 0)
+                return XPUDevice(), torch.device("xpu", 0)
             case None | CPUDevice():
-                return torch.device("cpu")
-            case CUDADevice(device_id=index):
+                return self.cpu_device, torch.device("cpu")
+            case CUDADevice(device_id=index) as selection:
                 kind, backend = "cuda", torch.cuda
-            case XPUDevice(device_id=index):
+            case XPUDevice(device_id=index) as selection:
                 kind, backend = "xpu", torch.xpu
 
         if backend.is_available() and 0 <= index < backend.device_count():
-            return torch.device(kind, index)
+            return selection, torch.device(kind, index)
         raise ValueError(f"No visible {kind.upper()} device matches {self.device_selection!r}")
 
 

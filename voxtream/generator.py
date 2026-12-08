@@ -17,7 +17,7 @@ torch.set_float32_matmul_precision("medium")
 torch._inductor.config.fx_graph_cache = True
 
 from voxtream.config import SpeechGeneratorConfig
-from voxtream.devices import XPUDevice
+from voxtream.devices import CPUDevice, CUDADevice, DeviceSelection, XPUDevice
 from voxtream.utils.generator import (
     DTYPE_MAP,
     configure_cpu_threads,
@@ -116,7 +116,7 @@ class SpeechGenerator:
         the configured CPU threads; they fall back to PyTorch when llama-cpp-python is
         not installed.
         """
-        selected = config.device_configuration.resolve_device()
+        selection, selected = config.device_configuration.resolve_selection_and_device()
         device_scope = nullcontext
         if config.device_configuration.use_hardware_acceleration:
             backend = torch.get_device_module(selected)
@@ -126,13 +126,14 @@ class SpeechGenerator:
             self.generate_stream = context_decorator(device_scope, self.generate_stream)
             self.encode_prompt = context_decorator(device_scope, self.encode_prompt)
         with device_scope():
-            self._initialize_on_device(config, spk_rate_config, compile, selected)
+            self._initialize_on_device(config, spk_rate_config, compile, selection, selected)
 
     def _initialize_on_device(
         self,
         config: SpeechGeneratorConfig,
         spk_rate_config: Dict[str, Dict[str, list | float]] | None,
         compile: bool,
+        selection: DeviceSelection,
         selected: torch.device,
     ) -> None:
         self.config = config
@@ -140,7 +141,7 @@ class SpeechGenerator:
         self.spk_rate_config = spk_rate_config
 
         device = str(selected)
-        self.gguf = self._gguf_options(selected)
+        self.gguf = self._gguf_options(selection)
         dtype = DTYPE_MAP[selected.type]
         batch_size = 1 if config.cfg_gamma is None else 2
 
@@ -208,7 +209,7 @@ class SpeechGenerator:
         )
         self._autocast_ctx = autocast_ctx(device=device, dtype=dtype)
 
-        self._configure_execution(selected, compile)
+        self._configure_execution(selection, compile)
 
         # A model that leaves acoustic codebooks unquantized hands the Mimi decoder
         # their latent; its latents are Mimi's divided by a scalar (`mog_codebooks`)
@@ -223,8 +224,8 @@ class SpeechGenerator:
         self._mimi_streaming_started = False
         self._mimi_decoder: MimiFrameDecoder | None = None
 
-    def _gguf_options(self, device: torch.device) -> dict | None:
-        if device.type != "cpu" or not self.config.gguf:
+    def _gguf_options(self, selection: DeviceSelection) -> dict | None:
+        if not isinstance(selection, CPUDevice) or not self.config.gguf:
             return None
         if importlib.util.find_spec("llama_cpp") is None:
             self.logger.warning(
@@ -233,35 +234,31 @@ class SpeechGenerator:
             return None
         return dict(
             dir=self.config.gguf_dir,
-            threads=self.config.device_configuration.cpu_device.cpu_threads,
+            threads=selection.cpu_threads,
         )
 
-    def _configure_execution(self, device: torch.device, compile: bool) -> None:
-        match device.type:
-            case "cpu":
-                configure_cpu_threads(
-                    self.config.device_configuration.cpu_device.cpu_threads
-                )
+    def _configure_execution(self, selection: DeviceSelection, compile: bool) -> None:
+        match selection:
+            case CPUDevice(cpu_threads=threads):
+                configure_cpu_threads(threads)
                 return
-            case "cuda":
+            case CUDADevice():
+                graph_device = "cuda"
                 compile_mode = "max-autotune"
                 acoustic_graphs = not compile
-            case "xpu":
+                phone_graphs = True
+            case XPUDevice(xpu_graphs=enabled):
+                graph_device = "xpu"
                 compile_mode = "default"
-                selection = self.config.device_configuration.device_selection
-                acoustic_graphs = (
-                    not isinstance(selection, XPUDevice) or selection.xpu_graphs
-                )
-            case _:
-                raise ValueError(f"Unsupported inference device: {device}")
+                acoustic_graphs = phone_graphs = enabled
 
         if compile:
             self._compile_transformers(compile_mode)
-        graph = partial(CUDAGraphed, graph_device=device.type)
+        graph = partial(CUDAGraphed, graph_device=graph_device)
         if acoustic_graphs:
             self._enable_acoustic_graphs(graph)
         # CUDA keeps the fixed-size phone step graphed even with compiled transformers.
-        if self.config.phone_kv_cache and (device.type == "cuda" or acoustic_graphs):
+        if self.config.phone_kv_cache and phone_graphs:
             encoder = self.model.phone_sink_attention
             encoder.enable_graph(graph(encoder._step))
 

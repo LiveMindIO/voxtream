@@ -5,16 +5,16 @@ import pytest
 import torch
 
 from voxtream import generator
-from voxtream.devices import DeviceConfiguration, XPUDevice
+from voxtream.devices import CUDADevice, XPUDevice
 
 
 @pytest.mark.parametrize("head", ["mog", "ar"])
 @pytest.mark.parametrize(
     "backend,compile,selection,acoustic,phone",
     [
-        ("cuda", False, None, True, True),
-        ("cuda", True, None, False, True),
-        ("xpu", False, None, True, True),
+        ("cuda", False, CUDADevice(), True, True),
+        ("cuda", True, CUDADevice(), False, True),
+        ("xpu", False, XPUDevice(), True, True),
         ("xpu", True, XPUDevice(), True, True),
         ("xpu", True, XPUDevice(xpu_graphs=False), False, False),
         ("xpu", False, XPUDevice(xpu_graphs=False), False, False),
@@ -24,9 +24,7 @@ def test_accelerator_execution(
     monkeypatch, head, backend, compile, selection, acoustic, phone
 ):
     speaker = generator.SpeechGenerator.__new__(generator.SpeechGenerator)
-    speaker.config = SimpleNamespace(
-        device_configuration=DeviceConfiguration(selection), phone_kv_cache=True
-    )
+    speaker.config = SimpleNamespace(phone_kv_cache=True)
     speaker.ctx = SimpleNamespace(dtype=torch.bfloat16, batch_size=2)
     model = speaker.model = Mock()
     model.config.dep_former_head = head
@@ -49,7 +47,7 @@ def test_accelerator_execution(
     monkeypatch.setattr(generator, "CUDAGraphed", graph)
     patch_cache = Mock()
     monkeypatch.setattr(generator, "patch_kv_cache_for_cuda_graph", patch_cache)
-    speaker._configure_execution(torch.device(backend, 0), compile)
+    speaker._configure_execution(selection, compile)
 
     compiled = "compiled:" if compile else ""
     graphed = "graph:" if acoustic else ""
