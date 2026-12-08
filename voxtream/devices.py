@@ -12,6 +12,7 @@ class CUDADevice:
 @dataclass
 class XPUDevice:
     device_id: int = 0
+    xpu_graphs: bool = True
 
 @dataclass
 class CPUDevice:

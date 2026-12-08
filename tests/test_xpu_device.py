@@ -49,13 +49,11 @@ def test_xpu_takes_precedence_over_cuda_and_cpu_gguf(monkeypatch, config):
         )
 
 
-@pytest.mark.parametrize("selection", [None, XPUDevice()])
 @pytest.mark.parametrize(
-    "options,expected", [({}, True), ({"xpu_graphs": False}, False)]
+    "selection,expected",
+    [(None, True), (XPUDevice(), True), (XPUDevice(xpu_graphs=False), False)],
 )
-def test_xpu_graphs_default_and_override(
-    monkeypatch, config, selection, options, expected
-):
+def test_xpu_graphs_default_and_override(monkeypatch, config, selection, expected):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
 
     def initialize(self, config, spk_rate_config, compile, selected, xpu_graphs):
@@ -64,5 +62,5 @@ def test_xpu_graphs_default_and_override(
 
     monkeypatch.setattr(generator.SpeechGenerator, "_initialize_on_device", initialize)
     generator.SpeechGenerator(
-        config, device_configuration=DeviceConfiguration(selection), **options
+        config, device_configuration=DeviceConfiguration(selection)
     )

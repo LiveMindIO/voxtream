@@ -17,7 +17,7 @@ torch.set_float32_matmul_precision("medium")
 torch._inductor.config.fx_graph_cache = True
 
 from voxtream.config import SpeechGeneratorConfig
-from voxtream.devices import CPUDevice, DeviceConfiguration
+from voxtream.devices import CPUDevice, DeviceConfiguration, XPUDevice
 from voxtream.utils.generator import (
     DTYPE_MAP,
     configure_cpu_threads,
@@ -111,7 +111,6 @@ class SpeechGenerator:
         compile: bool = False,
         *,
         device_configuration: DeviceConfiguration | None = None,
-        xpu_graphs: bool | None = None,
     ):
         """
         Without a GPU, the transformer stacks run through llama.cpp (q8_0) when
@@ -128,7 +127,6 @@ class SpeechGenerator:
                 if device_configuration is not None
                 else DeviceConfiguration()
             ),
-            xpu_graphs,
         )
 
     def _initialize(
@@ -137,14 +135,14 @@ class SpeechGenerator:
         spk_rate_config: Dict[str, Dict[str, list | float]] | None,
         compile: bool,
         device_configuration: DeviceConfiguration,
-        xpu_graphs: bool | None,
     ) -> None:
         selected = device_configuration.resolve_device()
         device_selection = device_configuration.device_selection
-        if xpu_graphs is None:
-            xpu_graphs = selected.type == "xpu"
-        elif xpu_graphs and selected.type != "xpu":
-            raise ValueError("xpu_graphs requires an XPU device")
+        xpu_graphs = (
+            device_selection.xpu_graphs
+            if isinstance(device_selection, XPUDevice)
+            else selected.type == "xpu"
+        )
         if (
             isinstance(device_selection, CPUDevice)
             and device_selection.num_threads is not None

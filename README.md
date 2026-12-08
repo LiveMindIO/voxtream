@@ -48,7 +48,7 @@ Use `--no-xpu-graphs` on devices or drivers without graph capture support.
 
 In Python, pass `device_configuration=DeviceConfiguration(XPUDevice(1))` to
 `SpeechGenerator` to use visible Intel GPU 1. `CUDADevice` also takes one ID;
-both default to ID 0. Pass `xpu_graphs=False` to disable XPU graph replay.
+both default to ID 0. Use `XPUDevice(1, xpu_graphs=False)` to disable graph replay on that device.
 `CPUDevice(num_threads=4)` overrides the config's CPU thread count for PyTorch
 and GGUF. Import these classes from `voxtream.devices`. Explicit selections
 never fall back to a different backend.

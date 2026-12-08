@@ -10,7 +10,7 @@ import numpy as np
 import soundfile as sf
 
 from voxtream.config import SpeechGeneratorConfig
-from voxtream.devices import DeviceConfiguration, parse_device
+from voxtream.devices import DeviceConfiguration, XPUDevice, parse_device
 from voxtream.generator import SpeechGenerator
 from voxtream.utils.generator import (
     existing_file,
@@ -120,12 +120,20 @@ def main():
     with open(args.spk_rate_config) as f:
         spk_rate_config = json.load(f)
 
-    # the backend (`gguf`, `gguf_dir`) and the CPU threads come from the config
+    devices = DeviceConfiguration(args.device)
+    if args.xpu_graphs is not None:
+        selected = devices.resolve_device()
+        if selected.type == "xpu":
+            devices = DeviceConfiguration(
+                XPUDevice(selected.index, xpu_graphs=args.xpu_graphs)
+            )
+        elif args.xpu_graphs:
+            parser.error("--xpu-graphs requires an XPU device")
+
     speech_generator = SpeechGenerator(
         config,
         spk_rate_config,
-        device_configuration=DeviceConfiguration(args.device),
-        xpu_graphs=args.xpu_graphs,
+        device_configuration=devices,
     )
 
     if args.text is None:
