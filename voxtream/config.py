@@ -1,3 +1,4 @@
+# mypy: enable-error-code="exhaustive-match"
 import json
 import warnings
 from dataclasses import asdict, dataclass, field, replace

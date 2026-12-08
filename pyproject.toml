@@ -7,7 +7,7 @@ license-files = ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
 
 [project]
 name = "voxtream"
-version = "0.3.0+torch216"
+version = "0.3.0"
 description = "Full-Stream Zero-shot TTS model with Extremely Low Latency and Speaking-rate Control"
 readme = "README.md"
 license = { text = "MIT" }
@@ -149,7 +149,3 @@ disable_error_code = [
   "union-attr",
   "var-annotated",
 ]
-
-[[tool.mypy.overrides]]
-module = "voxtream.config"
-enable_error_code = ["exhaustive-match"]
