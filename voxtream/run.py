@@ -46,7 +46,7 @@ def main():
         choices=("auto", "false", "true"),
         default=argparse.SUPPRESS,
         help="Override the JSON XPU graph setting: auto detects support, false disables "
-        "replay, and true forces replay. If omitted, use the JSON setting.",
+        "XPU graphs, and true enables them without checking support. If omitted, use the JSON setting.",
     )
     parser.add_argument(
         "-pa",
