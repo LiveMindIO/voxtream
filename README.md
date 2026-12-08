@@ -50,6 +50,25 @@ If the capability is absent or unavailable, inference runs eagerly.
 Use `--xpu-graphs false` to disable replay or `--xpu-graphs true` to force it.
 In a preset, omit `xpu_graphs` or use `null` for automatic detection.
 
+**Benchmark an Arc B70 on stable vs. nightly PyTorch (Linux).** With working
+Intel XPU drivers, Git, `uv`, FFmpeg and eSpeak NG installed, run from this checkout:
+
+```bash
+./scripts/benchmark-arc.sh both --device-id 0 --graphs false --runs 6
+./scripts/benchmark-arc.sh both --device-id 0 --graphs true --runs 6
+```
+
+Replace `0` with the B70's process-visible PyTorch index; the launcher prints
+the selected GPU name. The first command measures eager inference, the second
+forces VoXtream graph replay. Mimi decoder graphs stay off in both runs.
+Each timed run prints an audio checksum outside the timed interval.
+Both commands install the pinned Moshi checkout automatically
+and run PyTorch `2.15.0+xpu` and `2.16.0.dev20261130+xpu` sequentially in separate
+Python 3.12 environments. The first run needs network access for packages and
+model weights. Use `stable` or `nightly` instead of `both` to run just one.
+One unmeasured warm-up precedes the timed runs. Compare the `RESULT` lines:
+lower `median_rtf` (wall time / audio duration) and `median_first_ms` are better.
+
 Set `device_configuration` on `SpeechGeneratorConfig`. For example, this JSON
 uses four threads for PyTorch and GGUF **if CPU is selected**:
 
