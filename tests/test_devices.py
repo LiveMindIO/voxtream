@@ -45,7 +45,7 @@ def test_explicit_selection(hardware, selection, expected):
 
 
 @pytest.mark.parametrize(
-    "selection", [CUDADevice(), XPUDevice(-1), XPUDevice(9), CPUDevice(0)]
+    "selection", [CUDADevice(), XPUDevice(-1), XPUDevice(9)]
 )
 def test_invalid_selection_does_not_fall_back(hardware, selection):
     hardware(0, 1)

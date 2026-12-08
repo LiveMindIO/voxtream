@@ -16,7 +16,7 @@ class XPUDevice:
 
 @dataclass
 class CPUDevice:
-    num_threads: int | None = None
+    pass
 
 
 DeviceSelection = CUDADevice | XPUDevice | CPUDevice
@@ -25,6 +25,41 @@ DeviceSelection = CUDADevice | XPUDevice | CPUDevice
 @dataclass(frozen=True)
 class DeviceConfiguration:
     device_selection: DeviceSelection | None = None
+    cpu_threads: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.cpu_threads is not None and (
+            type(self.cpu_threads) is not int or self.cpu_threads < 1
+        ):
+            raise ValueError("cpu_threads must be a positive integer or null")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "DeviceConfiguration":
+        options = dict(data)
+        name = options.pop("device_selection", None)
+        if name is not None and not isinstance(name, str):
+            raise ValueError("device_selection must be a device name or null")
+        selection = parse_device(name) if name is not None else None
+        if "xpu_graphs" in options:
+            graphs = options.pop("xpu_graphs")
+            if not isinstance(selection, XPUDevice) or not isinstance(graphs, bool):
+                raise ValueError("xpu_graphs requires an XPU selection and a boolean value")
+            selection = XPUDevice(selection.device_id, xpu_graphs=graphs)
+        return cls(device_selection=selection, **options)
+
+    def to_dict(self) -> dict:
+        options = {"cpu_threads": self.cpu_threads}
+        match self.device_selection:
+            case None:
+                device = "auto"
+            case CPUDevice():
+                device = "cpu"
+            case CUDADevice(device_id=index):
+                device = f"cuda:{index}"
+            case XPUDevice(device_id=index, xpu_graphs=graphs):
+                device = f"xpu:{index}"
+                options["xpu_graphs"] = graphs
+        return {"device_selection": device, **options}
 
     def resolve_device(self) -> torch.device:
         match self.device_selection:
@@ -32,8 +67,6 @@ class DeviceConfiguration:
                 return torch.device("cuda", 0)
             case None if torch.xpu.is_available():
                 return torch.device("xpu", 0)
-            case CPUDevice(num_threads=n) if n is not None and n < 1:
-                raise ValueError("num_threads must be positive")
             case None | CPUDevice():
                 return torch.device("cpu")
             case CUDADevice(device_id=index):

@@ -472,8 +472,7 @@ def main(
     PROJECT_ROOT = Path(__file__).resolve().parents[3]
     if config_path is None:
         config_path = PROJECT_ROOT / "configs/generator.json"
-    with open(config_path) as f:
-        config = SpeechGeneratorConfig(**json.load(f))
+    config = SpeechGeneratorConfig.load(config_path)
 
     with open(PROJECT_ROOT / "configs/speaking_rate.json") as f:
         spk_rate_config = json.load(f)

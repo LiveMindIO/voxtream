@@ -1,5 +1,9 @@
 # VoXtream XPU fork
 
+Load presets with `SpeechGeneratorConfig.load(path)`. Device selection and CPU
+thread defaults live under `device_configuration`; a thread count alone must
+never force CPU inference. `config.to_dict()` writes the current preset format.
+
 The `xpu-voxtream3` branch targets the upstream 0.3.0 generator and LiveMindIO's
 `moshi` fork at `6076c6c`. Use Python 3.12, a PyTorch 2.16 XPU wheel,
 TorchAudio 2.11 XPU and TorchCodec 0.17 CPU. Install the Moshi fork and this

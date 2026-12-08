@@ -1,6 +1,7 @@
 import argparse
 import json
 import warnings
+from dataclasses import replace
 from itertools import repeat
 from pathlib import Path
 
@@ -10,7 +11,7 @@ import numpy as np
 import soundfile as sf
 
 from voxtream.config import SpeechGeneratorConfig
-from voxtream.devices import DeviceConfiguration, XPUDevice, parse_device
+from voxtream.devices import XPUDevice, parse_device
 from voxtream.generator import SpeechGenerator
 from voxtream.utils.generator import (
     existing_file,
@@ -36,6 +37,7 @@ def main():
     parser.add_argument(
         "--device",
         type=parse_device,
+        default=argparse.SUPPRESS,
         metavar="DEVICE",
         help="auto (CUDA, then XPU, then CPU), cpu, cuda[:N], or xpu[:N]",
     )
@@ -109,8 +111,7 @@ def main():
     )
     args = parser.parse_args()
 
-    with open(args.config) as f:
-        config = SpeechGeneratorConfig(**json.load(f))
+    config = SpeechGeneratorConfig.load(args.config)
     if args.list_languages:
         print_languages(config)
         return
@@ -120,21 +121,21 @@ def main():
     with open(args.spk_rate_config) as f:
         spk_rate_config = json.load(f)
 
-    devices = DeviceConfiguration(args.device)
+    devices = config.device_configuration
+    if hasattr(args, "device"):
+        devices = replace(devices, device_selection=args.device)
     if args.xpu_graphs is not None:
         selected = devices.resolve_device()
         if selected.type == "xpu":
-            devices = DeviceConfiguration(
-                XPUDevice(selected.index, xpu_graphs=args.xpu_graphs)
+            devices = replace(
+                devices,
+                device_selection=XPUDevice(selected.index, xpu_graphs=args.xpu_graphs),
             )
         elif args.xpu_graphs:
             parser.error("--xpu-graphs requires an XPU device")
 
-    speech_generator = SpeechGenerator(
-        config,
-        spk_rate_config,
-        device_configuration=devices,
-    )
+    config.device_configuration = devices
+    speech_generator = SpeechGenerator(config, spk_rate_config)
 
     if args.text is None:
         speech_generator.logger.error("No text provided.")

@@ -1,12 +1,16 @@
-from dataclasses import dataclass
+import json
+import warnings
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Dict
+
+from voxtream.devices import DeviceConfiguration
 
 
 @dataclass
 class SpeechGeneratorConfig:
     """
-    Generator settings. Every field is set by the config file (`configs/generator*.json`);
-    none has a default here.
+    Generator settings from `configs/generator*.json`.
     """
 
     # -- model files ------------------------------------------------------------------
@@ -186,4 +190,43 @@ class SpeechGeneratorConfig:
     gguf_dir: str
     # CPU threads of PyTorch and llama.cpp. None gives PyTorch up to 8 cores and
     # llama.cpp the performance cores.
-    cpu_threads: int
+    cpu_threads: int | None = None  # Deprecated compatibility fallback.
+    device_configuration: DeviceConfiguration = field(
+        default_factory=DeviceConfiguration
+    )
+
+    def __post_init__(self) -> None:
+        # Preserve the existing SpeechGeneratorConfig(**json.load(f)) entry point.
+        if isinstance(self.device_configuration, dict):
+            self.device_configuration = DeviceConfiguration.from_dict(
+                self.device_configuration
+            )
+        elif not isinstance(self.device_configuration, DeviceConfiguration):
+            raise TypeError("device_configuration must be a configuration object")
+        if self.cpu_threads is not None:
+            warnings.warn(
+                "SpeechGeneratorConfig.cpu_threads is deprecated; use device_configuration.cpu_threads",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+
+    @property
+    def effective_cpu_threads(self) -> int | None:
+        if self.device_configuration.cpu_threads is not None:
+            return self.device_configuration.cpu_threads
+        return self.cpu_threads
+
+    @classmethod
+    def load(cls, path: str | Path) -> "SpeechGeneratorConfig":
+        with open(path, encoding="utf-8") as source:
+            return cls(**json.load(source))
+
+    def to_dict(self) -> dict:
+        """JSON-ready preset with the effective thread count in its current location."""
+        data = vars(self).copy()
+        del data["cpu_threads"]
+        data["device_configuration"] = {
+            **self.device_configuration.to_dict(),
+            "cpu_threads": self.effective_cpu_threads,
+        }
+        return data

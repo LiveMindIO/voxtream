@@ -42,16 +42,22 @@ brew install espeak-ng
 
 For Intel Arc, use the [XPU fork installation commands](AGENTS.md) instead
 of the PyPI package below. Use `--device xpu` for the first visible Intel GPU,
-or `--device xpu:1` for a particular GPU. Omit `--device` to use the first
-available CUDA device, then XPU, then CPU. XPU uses graph replay by default.
+or `--device xpu:1` for a particular GPU. Omit `--device` to use the configured
+device, or pass `--device auto` to try CUDA, then XPU, then CPU. XPU uses graph replay by default.
 Use `--no-xpu-graphs` on devices or drivers without graph capture support.
 
-In Python, pass `device_configuration=DeviceConfiguration(XPUDevice(1))` to
-`SpeechGenerator` to use visible Intel GPU 1. `CUDADevice` also takes one ID;
-both default to ID 0. Use `XPUDevice(1, xpu_graphs=False)` to disable graph replay on that device.
-`CPUDevice(num_threads=4)` overrides the config's CPU thread count for PyTorch
-and GGUF. Import these classes from `voxtream.devices`. Explicit selections
-never fall back to a different backend.
+Set `device_configuration` on `SpeechGeneratorConfig`. For example, this JSON
+uses four threads for PyTorch and GGUF **if CPU is selected**:
+
+```json
+"device_configuration": {"device_selection": "auto", "cpu_threads": 4}
+```
+
+Use `"device_selection": "xpu:1"` with `"xpu_graphs": false` for eager inference
+on Intel GPU 1, or set `config.device_configuration = DeviceConfiguration(XPUDevice(1, xpu_graphs=False))`
+in Python. Import both classes from `voxtream.devices`. The legacy top-level
+`cpu_threads` is deprecated; its value is still used when the nested thread
+count is unset. Explicit device selections never fall back to a different backend.
 
 Python 3.10 or newer:
 
@@ -103,8 +109,7 @@ from voxtream.utils.generator import set_seed, text_generator
 
 set_seed()
 # a file of the working directory, else the copy of the package
-with open(find_file("configs/generator.json")) as f:
-    config = SpeechGeneratorConfig(**json.load(f))
+config = SpeechGeneratorConfig.load(find_file("configs/generator.json"))
 with open(find_file("configs/speaking_rate.json")) as f:
     spk_rate_config = json.load(f)
 

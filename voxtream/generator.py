@@ -2,7 +2,7 @@ import importlib.util
 import logging
 import time
 from contextlib import nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Callable, Dict, Generator, Iterator, List, Tuple
@@ -17,7 +17,7 @@ torch.set_float32_matmul_precision("medium")
 torch._inductor.config.fx_graph_cache = True
 
 from voxtream.config import SpeechGeneratorConfig
-from voxtream.devices import CPUDevice, DeviceConfiguration, XPUDevice
+from voxtream.devices import XPUDevice
 from voxtream.utils.generator import (
     DTYPE_MAP,
     configure_cpu_threads,
@@ -109,26 +109,20 @@ class SpeechGenerator:
         config: SpeechGeneratorConfig,
         spk_rate_config: Dict[str, Dict[str, list | float]] = None,
         compile: bool = False,
-        device_configuration: DeviceConfiguration = DeviceConfiguration(None),
     ):
         """
         Without a GPU, the transformer stacks run through llama.cpp (q8_0) when
         `config.gguf` is set, from `config.gguf_dir` or the model repo, on
-        `config.cpu_threads` threads; they fall back to PyTorch when llama-cpp-python is
+        the configured CPU threads; they fall back to PyTorch when llama-cpp-python is
         not installed.
         """
-        selected = device_configuration.resolve_device()
-        device_selection = device_configuration.device_selection
+        selected = config.device_configuration.resolve_device()
+        device_selection = config.device_configuration.device_selection
         xpu_graphs = (
             device_selection.xpu_graphs
             if isinstance(device_selection, XPUDevice)
             else selected.type == "xpu"
         )
-        if (
-            isinstance(device_selection, CPUDevice)
-            and device_selection.num_threads is not None
-        ):
-            config = replace(config, cpu_threads=device_selection.num_threads)
         device_scope = nullcontext
         if selected.type != "cpu":
             backend = torch.cuda if selected.type == "cuda" else torch.xpu
@@ -165,7 +159,7 @@ class SpeechGenerator:
             gguf = False
         gguf_args = None
         if gguf:
-            gguf_args = dict(dir=config.gguf_dir, threads=config.cpu_threads)
+            gguf_args = dict(dir=config.gguf_dir, threads=config.effective_cpu_threads)
         dtype = DTYPE_MAP[device_type]
         batch_size = 1 if config.cfg_gamma is None else 2
 
@@ -270,7 +264,7 @@ class SpeechGenerator:
                 phone_encoder = self.model.phone_sink_attention
                 phone_encoder.enable_graph(graph(phone_encoder._step))
         elif device_type == "cpu":
-            configure_cpu_threads(config.cpu_threads)
+            configure_cpu_threads(config.effective_cpu_threads)
 
         # A model that leaves acoustic codebooks unquantized hands the Mimi decoder
         # their latent; its latents are Mimi's divided by a scalar (`mog_codebooks`)
