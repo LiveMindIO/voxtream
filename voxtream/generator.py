@@ -118,7 +118,7 @@ class SpeechGenerator:
         """
         selected = config.device_configuration.resolve_device()
         device_scope = nullcontext
-        if selected.type != "cpu":
+        if config.device_configuration.use_hardware_acceleration:
             backend = torch.get_device_module(selected)
             device_scope = partial(backend.device, selected)
             # Graphs and codec internals use the calling thread's current device.

@@ -34,6 +34,10 @@ class DeviceConfiguration:
     cpu_fallback: CPUDevice = field(default_factory=CPUDevice)
 
     @property
+    def use_hardware_acceleration(self) -> bool:
+        return self.resolve_device().type != "cpu"
+
+    @property
     def cpu_device(self) -> CPUDevice:
         selection = self.device_selection
         if isinstance(selection, CPUDevice) and selection.cpu_threads is not None:

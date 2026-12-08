@@ -25,7 +25,9 @@ def hardware(monkeypatch):
 )
 def test_auto_selects_first_visible_device(hardware, cuda, xpu, expected):
     hardware(cuda, xpu)
-    assert DeviceConfiguration().resolve_device() == torch.device(expected)
+    config = DeviceConfiguration()
+    assert config.resolve_device() == torch.device(expected)
+    assert config.use_hardware_acceleration == (expected != "cpu")
 
 
 @pytest.mark.parametrize(
@@ -41,7 +43,9 @@ def test_auto_selects_first_visible_device(hardware, cuda, xpu, expected):
 )
 def test_explicit_selection(hardware, selection, expected):
     hardware(4, 3)
-    assert DeviceConfiguration(selection).resolve_device() == torch.device(expected)
+    config = DeviceConfiguration(selection)
+    assert config.resolve_device() == torch.device(expected)
+    assert config.use_hardware_acceleration == (expected != "cpu")
 
 
 @pytest.mark.parametrize(
