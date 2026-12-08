@@ -40,6 +40,11 @@ brew install espeak-ng
 
 ### Python package
 
+For Intel Arc, use the [XPU fork installation commands](AGENTS.md) instead
+of the PyPI package below. Run `voxtream --xpu-device 0 --full-stream -t
+"Hello from Arc" -o trial.wav` for eager inference. Graph replay is opt-in
+and requires driver and device support.
+
 Python 3.10 or newer:
 
 ```bash
