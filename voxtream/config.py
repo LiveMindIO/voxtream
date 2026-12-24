@@ -1,12 +1,22 @@
-from dataclasses import dataclass
-from typing import Dict
+# mypy: enable-error-code="exhaustive-match"
+import json
+import warnings
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
+from typing import Annotated, ClassVar, Dict
+
+import torch
+from typing_extensions import deprecated
+
+_CPU_THREADS_DEPRECATION = (
+    "SpeechGeneratorConfig.cpu_threads is deprecated; use CPUDevice.cpu_threads"
+)
 
 
 @dataclass
 class SpeechGeneratorConfig:
     """
-    Generator settings. Every field is set by the config file (`configs/generator*.json`);
-    none has a default here.
+    Generator settings from `configs/generator*.json`.
     """
 
     # -- model files ------------------------------------------------------------------
@@ -186,4 +196,160 @@ class SpeechGeneratorConfig:
     gguf_dir: str
     # CPU threads of PyTorch and llama.cpp. None gives PyTorch up to 8 cores and
     # llama.cpp the performance cores.
-    cpu_threads: int
+    cpu_threads: Annotated[int | None, deprecated(_CPU_THREADS_DEPRECATION)] = None
+    device_configuration: "DeviceConfiguration" = field(
+        default_factory=lambda: DeviceConfiguration()
+    )
+
+    def __post_init__(self) -> None:
+        # Preserve the existing SpeechGeneratorConfig(**json.load(f)) entry point.
+        if isinstance(self.device_configuration, dict):
+            self.device_configuration = DeviceConfiguration.from_dict(
+                self.device_configuration
+            )
+        elif not isinstance(self.device_configuration, DeviceConfiguration):
+            raise TypeError("device_configuration must be a configuration object")
+        if self.cpu_threads is not None:
+            warnings.warn(_CPU_THREADS_DEPRECATION, DeprecationWarning, stacklevel=2)
+            if self.device_configuration.cpu_fallback.cpu_threads is None:
+                self.device_configuration = replace(
+                    self.device_configuration, cpu_fallback=CPUDevice(self.cpu_threads)
+                )
+
+    @classmethod
+    def load(cls, path: str | Path) -> "SpeechGeneratorConfig":
+        with open(path, encoding="utf-8") as source:
+            return cls(**json.load(source))
+
+    def to_dict(self) -> dict:
+        """JSON-ready preset with the effective thread count in its current location."""
+        data = vars(self).copy()
+        del data["cpu_threads"]
+        data["device_configuration"] = self.device_configuration.to_dict()
+        return data
+
+
+@dataclass(frozen=True)
+class CUDADevice:
+    type: ClassVar[str] = "cuda"
+    device_id: int | None = None
+
+@dataclass(frozen=True)
+class XPUDevice:
+    type: ClassVar[str] = "xpu"
+    device_id: int | None = None
+
+@dataclass(frozen=True)
+class CPUDevice:
+    type: ClassVar[str] = "cpu"
+    cpu_threads: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.cpu_threads is not None and (
+            type(self.cpu_threads) is not int or self.cpu_threads < 1
+        ):
+            raise ValueError("cpu_threads must be a positive integer or null")
+
+
+DeviceSelection = CUDADevice | XPUDevice | CPUDevice
+
+
+@dataclass(frozen=True)
+class DeviceConfiguration:
+    device_selection: DeviceSelection | None = None
+    cpu_fallback: CPUDevice = field(default_factory=CPUDevice)
+
+    def __post_init__(self) -> None:
+        if isinstance(self.device_selection, (CUDADevice, XPUDevice)):
+            index = self.device_selection.device_id
+            if index is not None and (type(index) is not int or index < 0):
+                raise ValueError("device_id must be a non-negative integer or null")
+
+    @property
+    def use_hardware_acceleration(self) -> bool:
+        return self.resolve_device().type != "cpu"
+
+    @property
+    def cpu_device(self) -> CPUDevice:
+        selection = self.device_selection
+        if isinstance(selection, CPUDevice) and selection.cpu_threads is not None:
+            return selection
+        return self.cpu_fallback
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "DeviceConfiguration":
+        options = dict(data)
+        match options.pop("device_selection", None):
+            case None:
+                selection = None
+            case {"type": "cpu", **settings}:
+                selection = CPUDevice(**settings)
+            case {"type": "cuda", **settings}:
+                selection = CUDADevice(**settings)
+            case {"type": "xpu", **settings}:
+                selection = XPUDevice(**settings)
+            case _:
+                raise ValueError("device_selection must be null or an object with type cpu, cuda, or xpu")
+        fallback = CPUDevice(**options.pop("cpu_fallback", {}))
+        return cls(device_selection=selection, cpu_fallback=fallback, **options)
+
+    def to_dict(self) -> dict:
+        selection = self.device_selection
+        device = None if selection is None else {"type": selection.type, **asdict(selection)}
+        result = {"device_selection": device}
+        if self.cpu_fallback.cpu_threads is not None:
+            result["cpu_fallback"] = asdict(self.cpu_fallback)
+        return result
+
+    def resolve_device(self) -> torch.device:
+        return self.resolve_selection_and_device()[1]
+
+    def resolve_selection_and_device(self) -> tuple[DeviceSelection, torch.device]:
+        selection = self.device_selection
+        if isinstance(selection, CPUDevice):
+            return self.cpu_device, torch.device("cpu")
+
+        if hasattr(torch, "accelerator"):
+            backend = torch.accelerator
+            installed = backend.current_accelerator()
+        else:  # PyTorch 2.4–2.5
+            backend = torch.cuda
+            installed = torch.device("cuda") if torch.backends.cuda.is_built() else None
+        if selection is None:
+            match installed:
+                case torch.device(type="cuda"):
+                    selection = CUDADevice()
+                case torch.device(type="xpu"):
+                    selection = XPUDevice()
+                case _:
+                    return self.cpu_device, torch.device("cpu")
+        kind = selection.type
+        if installed is None or installed.type != kind:
+            raise ValueError(f"PyTorch {torch.__version__} does not provide {kind.upper()}")
+        count = backend.device_count() if backend.is_available() else 0
+        if not count:
+            if self.device_selection is None:
+                return self.cpu_device, torch.device("cpu")
+            raise ValueError(
+                f"PyTorch sees no {kind.upper()} devices. Check the driver and device visibility."
+            )
+        index = selection.device_id or 0
+        if index >= count:
+            raise ValueError(f"Invalid {kind.upper()} device ID {index}; expected 0..{count - 1}")
+        return selection, torch.device(kind, index)
+
+
+def parse_device(text: str) -> DeviceSelection | None:
+    if text == "auto":
+        return None
+    if text == "cpu":
+        return CPUDevice()
+    backend, separator, index = text.partition(":")
+    if separator and not index.isdecimal():
+        raise ValueError(f"Invalid device index: {text}")
+    device_id = int(index) if separator else None
+    if backend == "cuda":
+        return CUDADevice(device_id)
+    if backend == "xpu":
+        return XPUDevice(device_id)
+    raise ValueError(f"Unsupported inference device: {text}")
