@@ -453,7 +453,7 @@ class PhoneSinkAttention:
         text, runs eagerly.
 
         Args:
-            step_fn: wraps `self._step`, e.g. `CUDAGraphed(self._step)`
+            step_fn: wraps `self._step`, e.g. `Graphed(self._step)`
             rows: rows per captured forward; must leave room for the window
         """
         cfg = self.config

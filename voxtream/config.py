@@ -238,6 +238,11 @@ class CUDADevice:
 class XPUDevice:
     type: ClassVar[str] = "xpu"
     device_id: int | None = None
+    xpu_graphs: bool | None = None
+
+    def __post_init__(self) -> None:
+        if self.xpu_graphs is not None and not isinstance(self.xpu_graphs, bool):
+            raise ValueError("xpu_graphs must be a boolean or null")
 
 @dataclass(frozen=True)
 class CPUDevice:

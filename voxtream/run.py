@@ -10,7 +10,7 @@ warnings.filterwarnings("ignore", category=UserWarning)
 import numpy as np
 import soundfile as sf
 
-from voxtream.config import SpeechGeneratorConfig, parse_device
+from voxtream.config import SpeechGeneratorConfig, XPUDevice, parse_device
 from voxtream.generator import SpeechGenerator
 from voxtream.utils.generator import (
     existing_file,
@@ -40,6 +40,13 @@ def main():
         metavar="DEVICE",
         help="Override the JSON device selection: auto (installed PyTorch accelerator "
         "or CPU), cpu, cuda[:N], or xpu[:N].",
+    )
+    parser.add_argument(
+        "--xpu-graphs",
+        choices=("auto", "false", "true"),
+        default=argparse.SUPPRESS,
+        help="Override the JSON XPU graph setting: detect support, disable replay, "
+        "or force replay without a support check.",
     )
     parser.add_argument(
         "-pa",
@@ -120,6 +127,17 @@ def main():
         devices = replace(
             devices, device_selection=args.device, cpu_fallback=devices.cpu_device
         )
+    if hasattr(args, "xpu_graphs"):
+        selection = devices.device_selection
+        if selection is None:
+            selection, _ = devices.resolve_selection_and_device()
+        if isinstance(selection, XPUDevice):
+            graphs = {"auto": None, "true": True, "false": False}[args.xpu_graphs]
+            devices = replace(
+                devices, device_selection=replace(selection, xpu_graphs=graphs)
+            )
+        elif args.xpu_graphs == "true":
+            parser.error("--xpu-graphs true requires an XPU device")
 
     config.device_configuration = devices
     speech_generator = SpeechGenerator(config, spk_rate_config)

@@ -52,6 +52,7 @@ def test_nested_thread_count_wins(preset):
         {"device_selection": {"type": "cpu", "cpu_threads": True}},
         {"device_selection": "bad"},
         {"device_selection": {}},
+        {"device_selection": {"type": "xpu", "xpu_graphs": "false"}},
         {"device_selection": {"type": "cuda", "device_id": True}},
     ],
 )
@@ -67,7 +68,7 @@ def test_invalid_device_settings_fail_at_load(preset, options):
         None,
         {"type": "cpu", "cpu_threads": 3},
         {"type": "cuda", "device_id": 1},
-        {"type": "xpu", "device_id": 2},
+        {"type": "xpu", "device_id": 2, "xpu_graphs": False},
     ],
 )
 def test_json_round_trip(preset, device):
@@ -79,14 +80,17 @@ def test_json_round_trip(preset, device):
 @pytest.mark.parametrize(
     "args,expected",
     [
-        ([], XPUDevice(1)),
+        ([], XPUDevice(1, xpu_graphs=False)),
+        (["--xpu-graphs", "auto"], XPUDevice(1, None)),
+        (["--xpu-graphs", "true"], XPUDevice(1, True)),
+        (["--xpu-graphs", "false"], XPUDevice(1, False)),
         (["--device", "auto"], None),
         (["--device", "cpu"], CPUDevice()),
     ],
 )
 def test_cli_device_override(tmp_path, preset, monkeypatch, args, expected):
     preset["device_configuration"] = {
-        "device_selection": {"type": "xpu", "device_id": 1},
+        "device_selection": {"type": "xpu", "device_id": 1, "xpu_graphs": False},
         "cpu_fallback": {"cpu_threads": 2},
     }
     path = tmp_path / "generator.json"
