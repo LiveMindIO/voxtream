@@ -110,8 +110,7 @@ def get_generator_from_state(
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     set_seed()
-    with open(find_file(getattr(app.state, "config_path", DEFAULT_CONFIG))) as f:
-        config = SpeechGeneratorConfig(**json.load(f))
+    config = SpeechGeneratorConfig.load(find_file(getattr(app.state, "config_path", DEFAULT_CONFIG)))
     spk_rate_path = getattr(app.state, "spk_rate_config_path", DEFAULT_SPK_RATE_CONFIG)
     with open(find_file(spk_rate_path)) as f:
         spk_rate_config = json.load(f)

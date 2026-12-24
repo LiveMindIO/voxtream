@@ -1,6 +1,7 @@
 import argparse
 import json
 import warnings
+from dataclasses import replace
 from itertools import repeat
 from pathlib import Path
 
@@ -9,7 +10,7 @@ warnings.filterwarnings("ignore", category=UserWarning)
 import numpy as np
 import soundfile as sf
 
-from voxtream.config import SpeechGeneratorConfig
+from voxtream.config import SpeechGeneratorConfig, parse_device
 from voxtream.generator import SpeechGenerator
 from voxtream.utils.generator import (
     existing_file,
@@ -32,6 +33,14 @@ def print_languages(config: SpeechGeneratorConfig) -> None:
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--device",
+        type=parse_device,
+        default=argparse.SUPPRESS,
+        metavar="DEVICE",
+        help="Override the JSON device selection: auto (CUDA, then XPU, then CPU), "
+        "cpu, cuda[:N], or xpu[:N]. If omitted, use the JSON setting.",
+    )
     parser.add_argument(
         "-pa",
         "--prompt-audio",
@@ -96,8 +105,7 @@ def main():
     )
     args = parser.parse_args()
 
-    with open(args.config) as f:
-        config = SpeechGeneratorConfig(**json.load(f))
+    config = SpeechGeneratorConfig.load(args.config)
     if args.list_languages:
         print_languages(config)
         return
@@ -107,7 +115,12 @@ def main():
     with open(args.spk_rate_config) as f:
         spk_rate_config = json.load(f)
 
-    # the backend (`gguf`, `gguf_dir`) and the CPU threads come from the config
+    devices = config.device_configuration
+    if hasattr(args, "device"):
+        devices = replace(
+            devices, device_selection=args.device, cpu_fallback=devices.cpu_device
+        )
+    config.device_configuration = devices
     speech_generator = SpeechGenerator(config, spk_rate_config)
 
     if args.text is None:

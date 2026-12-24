@@ -40,7 +40,43 @@ brew install espeak-ng
 
 ### Python package
 
-Python 3.10 or newer:
+For Intel Arc, use `--device xpu` for the first visible Intel GPU,
+or `--device xpu:1` for a particular GPU. Omit `--device` to use the configured
+device, or pass `--device auto` to try CUDA, then XPU, then CPU.
+For a Linux XPU install from this checkout, use Python 3.12, Intel GPU drivers,
+FFmpeg and eSpeak NG. Until Moshi publishes support for PyTorch 2.15, use
+the dependency-only change in [LiveMindIO/moshi#2](https://github.com/LiveMindIO/moshi/pull/2):
+
+```bash
+uv venv --python 3.12
+uv pip install . 'moshi @ git+https://github.com/LiveMindIO/moshi.git@2ed4eb2d626659f577eaac381d84ee2829cce667#subdirectory=moshi' \
+    'torch==2.15.0+xpu' 'torchaudio==2.11.0+xpu' 'torchcodec==0.17.0+cpu' \
+    --index https://download.pytorch.org/whl/xpu --index https://download.pytorch.org/whl/cpu \
+    --index https://pypi.org/simple --index-strategy unsafe-best-match
+uv pip check
+```
+
+Whisper for evaluation is available through the `asr` extra. Install it in
+a separate environment on Linux to avoid replacing XPU's Triton build.
+
+Set `device_configuration` on `SpeechGeneratorConfig`. For example, this JSON
+uses four threads for PyTorch and GGUF **if CPU is selected**:
+
+```json
+{"device_configuration": {"device_selection": null, "cpu_fallback": {"cpu_threads": 4}}}
+```
+
+Use `"device_selection": {"type": "cpu", "cpu_threads": 4}` to force CPU,
+or `{"type": "cuda", "device_id": 1}` to select CUDA GPU 1.
+An omitted or `null` JSON `device_id` selects the first GPU visible to PyTorch
+on that backend. In Python, pass `CUDADevice(None)` or `XPUDevice(None)`.
+Use `"device_selection": {"type": "xpu", "device_id": 1}` for Intel GPU 1,
+or set `config.device_configuration = DeviceConfiguration(XPUDevice(1))`
+in Python. Import both classes from `voxtream.config`. The legacy top-level
+`cpu_threads` is deprecated; its value is still used when the nested thread
+count is unset. Explicit device selections never fall back to a different backend.
+
+For the published package, use Python 3.10 or newer:
 
 ```bash
 pip install voxtream==0.3.0
@@ -90,8 +126,7 @@ from voxtream.utils.generator import set_seed, text_generator
 
 set_seed()
 # a file of the working directory, else the copy of the package
-with open(find_file("configs/generator.json")) as f:
-    config = SpeechGeneratorConfig(**json.load(f))
+config = SpeechGeneratorConfig.load(find_file("configs/generator.json"))
 with open(find_file("configs/speaking_rate.json")) as f:
     spk_rate_config = json.load(f)
 

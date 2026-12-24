@@ -32,8 +32,9 @@ classifiers = [
 
 # install_requires (from requirements.txt)
 dependencies = [
-  "torch>=2.4,<2.9",
-  "torchaudio>=2.4,<2.9",
+  "typing_extensions>=4.5",
+  "torch>=2.4,<2.16",
+  "torchaudio>=2.4,<2.12",
   "torchtune==0.4.0",
   "torchao==0.9.0",
   "moshi>=0.2.13",
@@ -52,7 +53,6 @@ dependencies = [
   "silero-vad==6.2.0",
   "pyloudnorm==0.2.0",
   "jiwer==4.0.0",
-  "openai-whisper==20250625",
   "safetensors>=0.5.3",
   "regex>=2026.4.4",
   "packaging>=24.2",
@@ -81,7 +81,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["black", "isort", "flake8", "mypy", "pytest"]
+asr = ["openai-whisper==20250625"]
+dev = ["black", "isort", "flake8", "mypy", "pytest", "openai-whisper==20250625"]
 
 [project.urls]
 Homepage = "https://herimor.github.io/voxtream2"
