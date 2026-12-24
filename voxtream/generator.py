@@ -247,6 +247,7 @@ class SpeechGenerator:
     def _configure_execution(self, selection: DeviceSelection, compile: bool) -> None:
         match selection:
             case CPUDevice(cpu_threads=threads):
+                self._mimi_graphs = False
                 configure_cpu_threads(threads)
                 return
             case CUDADevice():
@@ -262,6 +263,7 @@ class SpeechGenerator:
                 )
                 acoustic_graphs = graphs
 
+        self._mimi_graphs = graphs
         if compile:
             self._compile_transformers(compile_mode)
         if acoustic_graphs:
@@ -313,7 +315,7 @@ class SpeechGenerator:
             self._mimi_streaming_started = True
             # New streaming state buffers, so the decode graph must be captured again.
             self._mimi_decoder = MimiFrameDecoder(
-                self.mimi, latent_scale=self._mimi_latent_scale
+                self.mimi, latent_scale=self._mimi_latent_scale, use_graphs=self._mimi_graphs
             )
         else:
             self.mimi.reset_streaming()
