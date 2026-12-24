@@ -76,6 +76,10 @@ class GenerationContext:
         self, enhance_prompt: bool, apply_vad: bool, normalize_loudness: bool
     ) -> Dict[str, Any]:
         """The arguments of `prepare_prompt`."""
+        if apply_vad and self.vad is None:
+            from silero_vad import load_silero_vad
+
+            self.vad = load_silero_vad(onnx=True)
         return dict(
             config=self.config,
             logger=self.logger,

@@ -50,6 +50,35 @@ The package carries the generator configs, the example voices and the default te
 
 The package brings the text front ends of all the languages (see [Language front ends](#language-front-ends)) and `llama-cpp-python` for CPU inference, which pip may compile from source. The model weights, the Mimi codec, the speaker encoder and the models of some front ends (Russian stress, Thai) are downloaded from Hugging Face on first use.
 
+### Inference devices (source checkout)
+
+`--device auto` selects the first visible GPU of the installed CUDA or XPU
+PyTorch build, otherwise CPU. Use separate environments for NVIDIA and Intel.
+`--device cpu`, `cuda[:N]` and `xpu[:N]` override the preset and fail if the
+requested device is unavailable. Omitting the flag keeps the JSON selection.
+
+```json
+{"device_configuration": {"device_selection": {"type": "xpu", "device_id": 1}, "cpu_fallback": {"cpu_threads": 4}}}
+```
+
+Set `device_selection` to `null` for auto. An omitted or `null` GPU ID means
+index zero. CPU thread counts apply to PyTorch and GGUF. Prefer `cpu_fallback`
+over the deprecated top-level `cpu_threads`.
+
+For Intel Arc on Linux with Python 3.12, install Intel GPU drivers and FFmpeg,
+then use [Moshi's dependency update](https://github.com/LiveMindIO/moshi/pull/2)
+until a release supports PyTorch 2.15. Keep Whisper (`asr` extra) in a separate
+environment; it pulls a conflicting Triton build.
+
+```bash
+uv venv --python 3.12
+uv pip install . 'moshi @ git+https://github.com/LiveMindIO/moshi.git@2ed4eb2d626659f577eaac381d84ee2829cce667#subdirectory=moshi' \
+  'torch==2.15.0+xpu' 'torchaudio==2.11.0+xpu' 'torchcodec==0.17.0+cpu' \
+  -f https://download.pytorch.org/whl/xpu/torch/ -f https://download.pytorch.org/whl/xpu/triton-xpu/ \
+  -f https://download.pytorch.org/whl/xpu/torchaudio/ -f https://download.pytorch.org/whl/cpu/torchcodec/
+uv pip check
+```
+
 ### Models
 
 | Config | Model | Phoneme vocabulary | Depth transformer head |
