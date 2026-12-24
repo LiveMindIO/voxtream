@@ -85,6 +85,25 @@ The corresponding `xpu_graphs` values in an XPU selection are `null`, `false`
 and `true`. CUDA uses its native graphs unless `NO_CUDA_GRAPH=1` is set before
 generator construction.
 
+### Fork inference wheels (Linux x86-64, Python 3.12)
+
+Build once from the repository root, then pick **one** directory per environment:
+
+```bash
+uv run scripts/build-wheels.py
+profile=cpu  # cpu, cuda or xpu
+uv venv --python 3.12 ".venv-$profile"
+uv pip install --python ".venv-$profile" -r "dist/$profile/links.txt" dist/"$profile"/*.whl
+uv pip check --python ".venv-$profile"
+```
+
+The untagged wheel pins CPU Torch. `+cuda` pins CUDA 13.2 and `+xpu` pins Intel
+XPU. Both support CPU fallback. Each directory includes the PyTorch wheel
+locations for its dependencies. Git is required for the pinned Moshi revision.
+Keep the directories separate: installers may prefer a local version such as
+`+xpu` over an untagged wheel of the same release on a shared index.
+These downstream builds are separate from the upstream PyPI package.
+
 ### Models
 
 | Config | Model | Phoneme vocabulary | Depth transformer head |
