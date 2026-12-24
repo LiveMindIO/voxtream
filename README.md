@@ -80,7 +80,7 @@ uv pip check
 ```
 
 On XPU, `--xpu-graphs auto` tests replay on one scratch tensor before enabling
-temporal and acoustic graphs. `false` disables replay; `true` forces it.
+temporal, acoustic and streaming Mimi graphs. `false` disables replay; `true` forces it.
 The corresponding `xpu_graphs` values in an XPU selection are `null`, `false`
 and `true`. CUDA uses its native graphs unless `NO_CUDA_GRAPH=1` is set before
 generator construction.

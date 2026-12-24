@@ -1,4 +1,5 @@
 from contextlib import contextmanager, nullcontext
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -124,3 +125,38 @@ def test_stateful_replay_on_hardware(accelerator):
             assert (twice == total * 2).all()
             assert (plus_three == total + 3).all()
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("device", ["cpu", "accelerator"])
+@torch.inference_mode()
+def test_mimi_frame_history_across_resets(device, request):
+    from voxtream.utils.generator.runtime import MimiFrameDecoder
+
+    if device == "accelerator":
+        device = request.getfixturevalue("accelerator")
+    history = torch.zeros(1, 1, 2, device=device)
+
+    def dequantize(codes):
+        return codes.sum(dim=1, keepdim=True).float()
+
+    codec = SimpleNamespace(
+        decode_latent=dequantize,
+        quantizer=SimpleNamespace(
+            rvq_first=SimpleNamespace(decode=dequantize),
+            rvq_rest=SimpleNamespace(output_proj=lambda x: x * 3),
+        ),
+        _to_encoder_framerate=lambda x: x.repeat_interleave(2, dim=-1),
+        decoder_transformer=lambda x: (x + 1,),
+        decoder=lambda x: history.add_(x).clone(),
+    )
+    decode = MimiFrameDecoder(codec, latent_scale=2.0, use_graphs=device != "cpu")
+    for _ in range(2):
+        history.zero_()
+        total = 0
+        for i in range(1, 5):
+            codes = torch.tensor([[[i], [2]]], device=device)
+            latent = torch.full((1, 1, 1), float(i), device=device)
+            total += i + 2 + 1
+            assert (decode(codes) == total).all()
+            total += i + 6 * i + 1
+            assert (decode(codes[:, :1], latent) == total).all()

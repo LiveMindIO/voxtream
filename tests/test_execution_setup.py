@@ -62,3 +62,4 @@ def test_accelerator_execution(monkeypatch, head, compile, selection, acoustic, 
     assert model.mog_decoding_kwargs.called == (head == "mog" and acoustic)
     assert model.phone_sink_attention.enable_graph.called == phone
     assert patch_cache.called == acoustic
+    assert speaker._mimi_graphs == (backend == "cuda" or acoustic)

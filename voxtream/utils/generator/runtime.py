@@ -5,11 +5,11 @@ from typing import Deque, Dict, Iterator, List, Tuple
 import numpy as np
 import torch
 from moshi.models import MimiModel
-from moshi.utils.compile import CUDAGraphed
 
 from voxtream.config import SpeechGeneratorConfig
 from voxtream.utils.generator.context import FrameState, GenerationContext
 from voxtream.utils.generator.helpers import interpolate_speaking_rate_params
+from voxtream.utils.graphs import Graphed
 
 
 @dataclass
@@ -26,14 +26,15 @@ class SpeakingRateRuntimeState:
 class MimiFrameDecoder:
     """
     Streaming Mimi decoder for one frame per call.
-    On CUDA the whole decode (RVQ dequantize, upsample, decoder transformer, SEANet)
-    runs as a single CUDA graph. Moshi graphs only the transformer and SEANet,
-    leaving the 16-codebook dequantize dominated by kernel launch overhead.
+    Each input format can replay the entire decode (RVQ or latent projection,
+    upsampling, decoder transformer and SEANet) as one accelerator graph.
     Must be created after entering `mimi.streaming(...)`: the graph captures the
     streaming state buffers, which `reset_streaming()` updates in place.
     """
 
-    def __init__(self, mimi: MimiModel, latent_scale: float = None):
+    def __init__(
+        self, mimi: MimiModel, latent_scale: float = None, *, use_graphs: bool = False
+    ):
         """
         Args:
             latent_scale: for decoding from the latent of the acoustic codebooks, the
@@ -42,9 +43,10 @@ class MimiFrameDecoder:
         """
         self.mimi = mimi
         self.latent_scale = latent_scale
-        disable = next(mimi.parameters()).device.type != "cuda"
-        self._graphed_decode = CUDAGraphed(self._decode, disable=disable)
-        self._graphed_decode_latent = CUDAGraphed(self._decode_latent, disable=disable)
+        self._codes_step = Graphed(self._decode) if use_graphs else self._decode
+        self._latent_step = (
+            Graphed(self._decode_latent) if use_graphs else self._decode_latent
+        )
 
     def _decode(self, codes: torch.Tensor) -> torch.Tensor:
         return self._decode_emb(self.mimi.decode_latent(codes))
@@ -65,11 +67,10 @@ class MimiFrameDecoder:
     def __call__(self, codes: torch.Tensor, latents: torch.Tensor = None):
         """Decode `codes` (batch, num_codebooks, 1), or the semantic `codes`
         (batch, 1, 1) with the `latents` (batch, latent_dim, 1) of the acoustic
-        codebooks. On CUDA the output is a static graph buffer, overwritten by the
-        next call."""
+        codebooks. Copy the output before the next replay of the same graph."""
         if latents is None:
-            return self._graphed_decode(codes)
-        return self._graphed_decode_latent(codes, latents)
+            return self._codes_step(codes)
+        return self._latent_step(codes, latents)
 
 
 # A decoded frame counts as sound above this level; below it the frame is silence and
