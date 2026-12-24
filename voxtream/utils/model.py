@@ -347,10 +347,10 @@ def remove_punctuation(
     return out
 
 
-def patch_kv_cache_for_cuda_graph() -> None:
-    """Avoid Python-side tensor asserts during CUDA graph capture.
+def patch_kv_cache_for_graph() -> None:
+    """Avoid Python-side tensor asserts during accelerator graph capture.
 
-    torchtune's KVCache.update uses a Python assert on a CUDA tensor, which
+    torchtune's KVCache.update uses a Python assert on a device tensor, which
     triggers a disallowed sync during capture. We skip that assert only while
     capturing and rely on warmup/non-capture calls to catch misuse.
     """
@@ -359,14 +359,21 @@ def patch_kv_cache_for_cuda_graph() -> None:
     except Exception:
         return
 
-    if getattr(KVCache.update, "_voxtream_cuda_graph_patched", False):
+    if getattr(KVCache.update, "_voxtream_graph_patched", False):
         return
 
     orig_update = KVCache.update
     orig_reset = KVCache.reset
 
+    def capturing(tensor: torch.Tensor) -> bool:
+        if tensor.device.type not in {"cuda", "xpu"}:
+            return False
+        if not hasattr(getattr(torch, "Stream", None), "is_capturing"):
+            return torch.cuda.is_current_stream_capturing()
+        return torch.accelerator.current_stream(tensor.device).is_capturing()
+
     def _update(self, k_val, v_val):
-        if torch.cuda.is_current_stream_capturing():
+        if capturing(k_val):
             bsz, _, seq_len, _ = k_val.shape
             if bsz > self.k_cache.shape[0]:
                 raise ValueError(
@@ -382,15 +389,15 @@ def patch_kv_cache_for_cuda_graph() -> None:
         return orig_update(self, k_val, v_val)
 
     def _reset(self) -> None:
-        if torch.cuda.is_current_stream_capturing():
+        if capturing(self.k_cache):
             self.k_cache.zero_()
             self.v_cache.zero_()
-            # Avoid .item() on CUDA tensor during capture.
+            # Avoid .item() on the device tensor during capture.
             tmp = self.cache_pos - self.cache_pos[0]
             self.cache_pos.copy_(tmp)
             return
         return orig_reset(self)
 
-    _update._voxtream_cuda_graph_patched = True
+    _update._voxtream_graph_patched = True
     KVCache.update = _update
     KVCache.reset = _reset

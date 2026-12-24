@@ -696,7 +696,7 @@ class Model(nn.Module):
             last_h = last_h + spk_embeddings
 
         if self.config.dep_former_head == "mog":
-            if self._generate_acoustic_mog is not None:  # CUDA graph of the generator
+            if self._generate_acoustic_mog is not None:
                 acoustic_tokens = self._generate_acoustic_mog(last_h, c0_embed)
             else:
                 cfg = c0_sample.size(0) != last_h.size(0)

@@ -1,6 +1,7 @@
 # mypy: enable-error-code="exhaustive-match"
 import importlib.util
 import logging
+import os
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -11,7 +12,6 @@ from typing import Callable, Dict, Generator, Iterator, List, Tuple
 import numpy as np
 import torch
 import torch._inductor.config
-from moshi.utils.compile import CUDAGraphed
 from torch.utils._contextlib import context_decorator
 
 torch.set_float32_matmul_precision("medium")
@@ -63,7 +63,8 @@ from voxtream.utils.generator.text import (
     resolve_language,
     text_pieces,
 )
-from voxtream.utils.model import patch_kv_cache_for_cuda_graph
+from voxtream.utils.graphs import Graphed, xpu_graphs_supported
+from voxtream.utils.model import patch_kv_cache_for_graph
 from voxtream.utils.sidon_se import LazySidonSE
 from voxtream.utils.text.phonemizer import ESpeak
 
@@ -250,19 +251,25 @@ class SpeechGenerator:
                 return
             case CUDADevice():
                 compile_mode = "max-autotune"
-            case XPUDevice():
+                graphs = os.getenv("NO_CUDA_GRAPH", "").lower() in {"", "0", "no", "n"}
+                acoustic_graphs = graphs and not compile
+            case XPUDevice(xpu_graphs=enabled):
                 compile_mode = "default"
+                graphs = (
+                    xpu_graphs_supported(torch.device(self.ctx.device))
+                    if enabled is None
+                    else enabled
+                )
+                acoustic_graphs = graphs
 
         if compile:
             self._compile_transformers(compile_mode)
-        if not isinstance(selection, CUDADevice):
-            return
-        if not compile:
+        if acoustic_graphs:
             self._enable_acoustic_graphs()
-        # CUDA keeps the fixed-size phone step graphed even with compiled transformers.
-        if self.config.phone_kv_cache:
+        # Preserve CUDA's fixed rows even in eager mode. Widening changes BF16 predictions on Arc.
+        if self.config.phone_kv_cache and isinstance(selection, CUDADevice):
             encoder = self.model.phone_sink_attention
-            encoder.enable_graph(CUDAGraphed(encoder._step))
+            encoder.enable_graph(Graphed(encoder._step) if graphs else encoder._step)
 
     def _compile_transformers(self, mode: str) -> None:
         compile_step = partial(torch.compile, dynamic=False, mode=mode)
@@ -272,11 +279,11 @@ class SpeechGenerator:
         self.model._dep_former = compile_step(self.model._dep_former)
 
     def _enable_acoustic_graphs(self) -> None:
-        patch_kv_cache_for_cuda_graph()
-        self.model._temp_former = CUDAGraphed(self.model._temp_former)
+        patch_kv_cache_for_graph()
+        self.model._temp_former = Graphed(self.model._temp_former)
         if self.model.config.dep_former_head == "mog":
             # Capture the entire MoG frame, including its depth transformer steps.
-            self.model._generate_acoustic_mog = CUDAGraphed(
+            self.model._generate_acoustic_mog = Graphed(
                 partial(
                     self.model.generate_acoustic_mog,
                     dtype=self.ctx.dtype,
@@ -286,8 +293,8 @@ class SpeechGenerator:
                 )
             )
         else:
-            self.model._dep_former_init = CUDAGraphed(self.model._dep_former_init)
-            self.model._dep_former = CUDAGraphed(self.model._dep_former)
+            self.model._dep_former_init = Graphed(self.model._dep_former_init)
+            self.model._dep_former = Graphed(self.model._dep_former)
 
     @property
     def languages(self) -> List[str]:

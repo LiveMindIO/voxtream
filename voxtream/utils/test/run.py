@@ -534,7 +534,7 @@ def main(
         sf.write(save_path, np.concatenate(audio_frames), config.mimi_sr)
 
     # release the generator before the evaluation models are loaded. Its CUDA graphs
-    # sit in reference cycles (`model._temp_former = CUDAGraphed(model._temp_former)`
+    # sit in reference cycles (`model._temp_former = Graphed(model._temp_former)`
     # holds the model through the bound method), so `del` alone leaves them to the
     # cyclic collector, which may run first in a forked DataLoader worker of a scorer
     # (cv3_scores): the graph is destroyed there, in a process that cannot use CUDA
